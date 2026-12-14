@@ -22,13 +22,19 @@ if (mode === "pre") {
   const deny = (why) => { log({ tool, deny: why }); reply({ permissionDecision: "deny", permissionDecisionReason: why }); };
   if (/git\s+push|git\s+commit[^"]*--no-verify|--force\b/.test(args)) deny("Kit rule: no push, no --no-verify, no force. The human pushes.");
   if (/KIT_ALLOW_ASSERT_CHANGES|KIT_BASE=/.test(args)) deny("Kit rule: the gate settings belong to the human.");
-  const readOnly = /^(view|read|glob|grep|search|list|fetch|web_fetch|report_intent|think)/i.test(tool);
+  const readOnly = /^(view|read|glob|grep|search|list|fetch|web_fetch|report_intent|think|task|update_todo)/i.test(tool);
   if (!readOnly) {
     const isShell = /shell|bash|powershell|terminal|run/i.test(tool);
     const writeVerb = /\brm\b|\bdel\b|Remove-Item|Set-Content|Add-Content|Out-File|\bmv\b|Move-Item|Copy-Item|\bcp\b|sed\s+-i|>\s*\S|git\s+(checkout|restore|rm)\b/i;
+    // Edit tools: judge only the files being written, not text that merely mentions a path
+    // (a STATE.md that says "Story: story.md" is fine). Shell: judge write commands.
+    const nargs = args.replace(/\\n/g, "\n").replace(/\\+/g, "/"); // Windows paths and JSON escapes -> forward slashes
+    const targets = [...nargs.matchAll(/\*\*\* (?:Update|Add|Delete) File: ([^\\"\n]+)|"(?:path|file|filePath|file_path)"\s*:\s*"([^"]+)"|\\"(?:path|file|filePath|file_path)\\"\s*:\s*\\"([^\\"]+)/g)]
+      .map((m) => (m[1] ?? m[2] ?? m[3]).trim().replace(/\\\\/g, "/").replace(/\\/g, "/"));
     for (const p of cfg.protected ?? []) {
-      if (!args.includes(p)) continue;
-      if (!isShell || writeVerb.test(args)) deny(`Kit rule: ${p} is human-owned (stories, gate, config). Do not change it; ask the human.`);
+      if (!nargs.includes(p)) continue;
+      const hit = isShell ? writeVerb.test(args) : targets.length ? targets.some((t) => t === p || t.startsWith(p) || t.endsWith("/" + p) || t.includes("/" + p)) : true;
+      if (hit) deny(`Kit rule: ${p} is human-owned (stories, gate, config). Do not change it; ask the human.`);
     }
     if (/\.(only|skip|fixme)\(|waitForTimeout\(|Thread\.sleep\(|@Disabled|@Ignore/.test(args) && /spec|Test\.java|IT\.java|\.feature/.test(args))
       deny("Kit rule: no .only/.skip/.fixme/fixed sleeps/@Disabled in tests. For a product defect use the known-defect pattern.");

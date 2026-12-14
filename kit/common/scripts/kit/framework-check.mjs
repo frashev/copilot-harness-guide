@@ -85,7 +85,7 @@ for (const f of specs) {
       add(`${f}:${ln(m.index)}`, "helper-in-spec", "helper defined inside a spec. Reuse an existing step/client/fixture, or add a new one in the framework's step place.");
   }
   // every test carries an AC tag (and a type tag if configured)
-  const starts = [...text.matchAll(new RegExp(cfg.testStart, "g"))].map((m) => m.index);
+  const starts = [...text.matchAll(new RegExp(cfg.testStart, "gm"))].map((m) => m.index);
   const fileLevelTag = cfg.fileTagBlock && new RegExp(cfg.fileTagBlock).test(text);
   starts.forEach((s, i) => {
     if (!isNew(s)) return;

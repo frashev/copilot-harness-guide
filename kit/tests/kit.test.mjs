@@ -153,6 +153,11 @@ test("pre hook: denies push, gate tampering, story edits and skips; allows runni
   assert.equal(pre("shell", { command: "node scripts/kit/framework-check.mjs --run" }), "allow");
   assert.equal(pre("view", { path: "stories/BOOK.md" }), "allow");
   assert.equal(pre("edit", { path: "features/booking/booking.api.spec.ts", new_str: "expect(x).toBe(1)" }), "allow");
+  // a handover file that only mentions a story path is allowed; a patch that edits the story is not
+  assert.equal(pre("apply_patch", { input: "*** Begin Patch\n*** Add File: .work/STATE.md\n+Story: x/stories/BOOK.md\n*** End Patch" }), "allow");
+  assert.equal(pre("apply_patch", { input: "*** Begin Patch\n*** Update File: stories/BOOK.md\n-a\n+b\n*** End Patch" }), "deny");
+  assert.equal(pre("apply_patch", "*** Begin Patch\n*** Update File: D:\\repo\\stories\\BOOK.md\n*** End Patch"), "deny");
+  assert.equal(pre("task", { prompt: "read stories/BOOK.md and write tests" }), "allow");
 });
 
 test("stop hook: blocks until clean, loop guard after 3 blocks", () => {
