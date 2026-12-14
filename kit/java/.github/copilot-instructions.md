@@ -1,0 +1,22 @@
+# Copilot instructions: test automation framework (Java)
+
+You work inside an existing Java test framework. Add or fix tests that fit it; do not invent a new style.
+Read `AGENTS.md` / `README.md` and the framework guidelines first. Before use, the team adapts the paths below and `kit.config.json`.
+
+## Layout (adapt to your repo)
+- Tests: `src/test/java/**/tests/*Test.java` (JUnit 5 / TestNG) or `src/test/resources/features/**/*.feature` (Cucumber).
+- Steps: `**/steps/*Steps.java`. API clients: `**/clients/*Client.java`. Page objects: `**/pages/*Page.java`. Builders: `**/builders/*Builder.java`.
+- `stories/` or the linked work item: acceptance criteria with ids `AC-<STORY>-<n>-<m>`. Human-owned.
+
+## Rules (enforced by `scripts/kit/framework-check.mjs`)
+1. Reuse first. Search existing step definitions (Cucumber expressions), clients, page objects and builders before writing code. A new step goes only in the matching `*Steps.java`; no private helper methods in test classes.
+2. Tests hold no raw HTTP (`RestAssured.given()` belongs in clients), no `driver.findElement`/XPath (page objects), no `Thread.sleep` (explicit waits / Awaitility), no `System.out`.
+3. Every test or scenario carries its AC id: JUnit `@Tag("AC-...")`, TestNG `groups = "AC-..."`, Cucumber `@AC-...`.
+4. Assert exact expected values with AssertJ (`assertThat(x).isEqualTo(...)`). No `assertTrue(true)`, no bare `assertNotNull` as the only check.
+5. Expected results are frozen. A product defect gets the team's known-defect tag (for example `@KnownDefect("DEF-123")` or `@known-defect` + id), never `@Disabled`/`@Ignore`.
+
+## Done means proof
+Finish only after `node scripts/kit/framework-check.mjs --run` is clean (it runs the changed test classes with Maven). End with `AC | test | file | fresh-run result` and a "Not checked" list.
+
+## Context and cost
+Same as the TypeScript kit: read narrowly, keep `.work/STATE.md` for stories with more than 2 ACs, start a new chat with "continue <STORY-ID>".

@@ -1,0 +1,10 @@
+# Add these steps to azure-pipelines.yml AFTER `npm ci` and `node docker/up.mjs`, BEFORE the full verify.
+# They run the same independent check as the agent's stop hook, so "done" is proven on the exact commit.
+# Checkout needs history for the diff:  - checkout: self  /  fetchDepth: 0
+steps:
+  - script: node scripts/kit/framework-check.mjs --base "$(System.PullRequest.TargetBranch)" --run --repeat 3
+    displayName: Kit check (changed specs x3, framework rules, traceability)
+    condition: eq(variables['Build.Reason'], 'PullRequest')
+  - script: node scripts/kit/framework-check.mjs --all
+    displayName: Kit check (whole repo rules, no run)
+    condition: ne(variables['Build.Reason'], 'PullRequest')
