@@ -9,5 +9,6 @@ applyTo: "features/**/*.ts"
 - UI tests: use functions from `<slice>.ui.ts` (role/label/test-id locators live there). Web-first assertions (`await expect(locator).toBeVisible()`), never `waitForTimeout`.
 - Test data: builders from `<slice>.data.ts` and `shared/ids.ts` (unique per test). Clean up through fixtures, not in the test body.
 - Each test must be independent and parallel-safe: no order, no shared mutable state.
+- Global counters and lists (for example an unread count) change when other tests run in parallel. Assert on your own data (find your item by its unique subject or id), or put the few tests that need an exact global count in a `test.describe.configure({ mode: "serial" })` block. The check repeats every new test 3 times.
 - Negative and boundary cases: add them when the AC implies a rule (limits, conflicts, missing fields), tagged with the same AC id.
 - Expected-to-fail for a known product defect: `test.fail(...)` plus annotation `{ type: "known-defect", description: "<ID>: ..." }`. Never `.skip`, `.fixme`, `.only`.

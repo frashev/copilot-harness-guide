@@ -176,6 +176,13 @@ if (existsSync(state)) {
     const cells = r.split("|").map((c) => c.trim());
     if (!cells[2] || cells[2].length < 8) add(state, "state", `row ${cells[1]}: no example with an expected value.`);
   }
+  // A vague AC waits for the human: no test may claim it yet.
+  const questions = rows.map((r) => r.split("|").map((c) => c.trim())).filter((c) => /question|vague/i.test(c[4] ?? "")).map((c) => c[1]);
+  for (const f of specs) {
+    const text = readFileSync(f, "utf8");
+    for (const q of questions) if (q && new RegExp(`(^|[^\\w-])@?${q.replace(/[-]/g, "\\-")}(?![\\w-])`).test(text))
+      add(f, "vague-ac-tested", `${q} is marked "question" in STATE.md, but a test is tagged with it. Ask the human for the expected value first.`);
+  }
 }
 
 // ---------- fresh run of the changed specs ----------

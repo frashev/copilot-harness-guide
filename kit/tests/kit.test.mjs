@@ -297,3 +297,13 @@ test("loop (a)(b): fix chat gets only findings; done only when clean; not done a
     rmSync(d, { recursive: true, force: true });
   }
 });
+
+test("a test tagged with an AC marked 'question' in STATE.md is rejected", () => {
+  const { d, w } = repo();
+  w(".work/STATE.md", "# STATE BOOK-2\nStory: stories/BOOK.md\n\n| AC | Example | Test | Status |\n|---|---|---|---|\n| AC-BOOK-2-4 | overlap; then 409 exact | t @ f | done |\n| AC-BOOK-2-5 | VAGUE quickly. Proposed: within 5 s | | question |\n\nNext: none\n");
+  w("features/booking/booking.api.spec.ts", SPEC + `\ntest("booking shows quickly", { tag: ["@AC-BOOK-2-5", "@api"] }, async ({ bookingClient }) => {\n  expect((await bookingClient.create({ roomid: 2 })).status()).toBe(201);\n});\n`);
+  const r = check(d);
+  assert.ok(rules(r).includes("vague-ac-tested"), JSON.stringify(r.findings));
+  assert.equal(r.findings.filter((f) => f.rule === "vague-ac-tested").length, 1);
+  rmSync(d, { recursive: true, force: true });
+});

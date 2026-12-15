@@ -10,3 +10,4 @@ applyTo: "src/test/**/*.java,src/test/**/*.feature"
 - Data: builders with unique values per test; cleanup in `@AfterEach`/hooks, not in the test body.
 - Independent and parallel-safe tests: no order (`@Order` only with a written reason), no static mutable state.
 - Negative and boundary cases when the AC implies a rule, tagged with the same AC id.
+- Vague AC (no measurable expected value): no test and no tag for it; mark it `question` in `.work/STATE.md` with a proposed example and ask the human.

@@ -7,6 +7,7 @@ New: <new helpers planned, with file>  (none if possible)
 |----|----|----|----|
 | AC-XXX-1-1 | room free 10-12 Jan; book it; then 201 and booking listed | "guest booking persists" @ x.api.spec.ts | done, green |
 | AC-XXX-1-2 | same dates twice; second booking; then 409 | | open |
+| AC-XXX-1-3 | VAGUE "quickly". Proposed: shown in the inbox within 5 s. Human must confirm | | question |
 
 Next: AC-XXX-1-2
 Assumptions: <none | text, and who must confirm>
