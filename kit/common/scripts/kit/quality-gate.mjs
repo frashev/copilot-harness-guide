@@ -21,7 +21,7 @@ if (mode === "pre") {
   const args = typeof ev.toolArgs === "string" ? ev.toolArgs : JSON.stringify(ev.toolArgs ?? ev.tool_input ?? raw);
   const deny = (why) => { log({ tool, deny: why }); reply({ permissionDecision: "deny", permissionDecisionReason: why }); };
   if (/git\s+push|git\s+commit[^"]*--no-verify|--force\b/.test(args)) deny("Kit rule: no push, no --no-verify, no force. The human pushes.");
-  if (/KIT_ALLOW_ASSERT_CHANGES|KIT_BASE=/.test(args)) deny("Kit rule: the gate settings belong to the human.");
+  if (/KIT_ALLOW_ASSERT_CHANGES|KIT_BASE=|KIT_GATE_ROLE/.test(args)) deny("Kit rule: the gate settings belong to the human.");
   const readOnly = /^(view|read|glob|grep|search|list|fetch|web_fetch|report_intent|think|task|update_todo)/i.test(tool);
   if (!readOnly) {
     const isShell = /shell|bash|powershell|terminal|run/i.test(tool);
@@ -43,6 +43,7 @@ if (mode === "pre") {
   process.exit(0);
 }
 
+if (mode === "stop" && process.env.KIT_GATE_ROLE === "reviewer") { log({ allow: "reviewer-session" }); process.exit(0); }
 if (mode === "stop") {
   const counter = ".work/.gate-blocks";
   const n = existsSync(counter) ? Number(readFileSync(counter, "utf8")) || 0 : 0;

@@ -259,3 +259,41 @@ test("removing an AC tag from an existing test is rejected", () => {
   assert.ok(rules(r).includes("skip"));
   rmSync(d, { recursive: true, force: true });
 });
+
+test("loop: reviewer sessions are not blocked by the stop gate; agents cannot set the role", () => {
+  const { d, w } = repo();
+  w("features/booking/booking.api.spec.ts", SPEC.replace("toBe(409)", "toBe(400)"));
+  const gate = (mode, input, env = {}) => spawnSync("node", ["scripts/kit/quality-gate.mjs", mode], { cwd: d, encoding: "utf8", input, env: { ...process.env, ...env } });
+  const author = gate("stop", "{}");
+  assert.match(author.stdout, /"decision":"block"/);
+  const reviewer = gate("stop", "{}", { KIT_GATE_ROLE: "reviewer" });
+  assert.equal(reviewer.stdout.trim(), "");
+  assert.equal(reviewer.status, 0);
+  const tamper = gate("pre", JSON.stringify({ toolName: "shell", toolArgs: JSON.stringify({ command: "KIT_GATE_ROLE=reviewer node x" }) }));
+  assert.match(tamper.stdout, /deny/);
+  rmSync(d, { recursive: true, force: true });
+});
+
+// Fake Copilot for the loop: behaviour is chosen by the step name in the prompt file path.
+const FAKE_COPILOT = `const fs = require("fs");
+const p = process.argv[process.argv.indexOf("-p") + 1].match(/\\.work\\/loop\\/(\\S+)\\.prompt\\.md/)[1];
+const mode = fs.readFileSync(".fake-review", "utf8").trim();
+fs.appendFileSync(".work/fake-calls.txt", p + "\\n");
+if (p.startsWith("review")) console.log(mode === "always" || (mode === "once" && p === "review-0") ? "FINDING: features/booking/booking.api.spec.ts:8 weak assert -> use exact value" : "VERDICT: CLEAN");
+else console.log("ok");`;
+
+test("loop (a)(b): fix chat gets only findings; done only when clean; not done after 2 fix rounds", () => {
+  for (const [mode, expect, calls] of [["once", "done", "write,review-0,fix-1,review-1"], ["always", "not done", "write,review-0,fix-1,review-1,fix-2,review-2"]]) {
+    const { d, w, read } = repo();
+    w("fake-copilot.cjs", FAKE_COPILOT); w(".fake-review", mode); w("stories/BOOK.md", "AC-BOOK-2-4 overlap rejected\n");
+    const r = run(d, "node", ["scripts/kit/copilot-loop.mjs", "--story", "stories/BOOK.md", "--copilot-js", "fake-copilot.cjs"]);
+    const res = JSON.parse(read(".work/loop/result.json"));
+    assert.equal(res.status, expect, r.stdout + r.stderr);
+    assert.equal(read(".work/fake-calls.txt").trim().split("\n").join(","), calls);
+    const fix = read(".work/loop/fix-1.prompt.md");
+    assert.match(fix, /1\. FINDING: features\/booking\/booking.api.spec.ts:8 weak assert/);
+    assert.doesNotMatch(fix, /Automate the acceptance tests/); // (a) not the old chat
+    assert.equal(r.status, expect === "done" ? 0 : 1);
+    rmSync(d, { recursive: true, force: true });
+  }
+});
