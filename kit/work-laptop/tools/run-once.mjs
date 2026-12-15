@@ -21,7 +21,7 @@ const fail = (msg) => { console.error(`run-once: ${msg}`); process.exit(2); };
 
 const repo = opt("--repo"); const story = opt("--story"); const stack = opt("--stack"); const label = opt("--label");
 if (!repo || !story || !stack || !label) fail("--repo, --story, --stack and --label are required");
-if (!["typescript-playwright", "java"].includes(stack)) fail("--stack must be typescript-playwright or java");
+if (!["typescript-playwright", "typescript-cypress", "java"].includes(stack)) fail("--stack must be typescript-playwright, typescript-cypress or java");
 const mode = opt("--mode", "full");
 if (!["full", "part1", "continue"].includes(mode)) fail("--mode must be full, part1 or continue");
 const model = opt("--model", "auto"); const withKit = flag("--with-kit"); const dryRun = flag("--dry-run");

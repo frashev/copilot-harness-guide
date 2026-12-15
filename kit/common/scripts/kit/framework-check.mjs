@@ -26,6 +26,25 @@ if (base.startsWith("refs/heads/")) base = "origin/" + base.slice("refs/heads/".
 const findings = [];
 const add = (file, rule, msg) => findings.push({ file, rule, msg });
 
+// .work/STATE.md rows, read by the header (columns: AC | [Risk |] Example | Test | Status).
+const STATE = ".work/STATE.md";
+const stateRows = () => {
+  if (!existsSync(STATE)) return null;
+  let cols = null; const rows = [];
+  for (const l of readFileSync(STATE, "utf8").split(/\r?\n/)) {
+    if (!l.trim().startsWith("|")) continue;
+    const c = l.split("|").slice(1, -1).map((x) => x.trim());
+    if (/^AC$/i.test(c[0] ?? "")) { cols = c.map((x) => x.toLowerCase()); continue; }
+    if (!/^(AC|NFR)-/.test(c[0] ?? "")) continue;
+    const at = (name, dflt) => { const i = (cols ?? []).findIndex((x) => x.startsWith(name)); return c[i >= 0 ? i : dflt] ?? ""; };
+    const hasRisk = (cols ?? []).some((x) => x.startsWith("risk"));
+    rows.push({ id: c[0], risk: hasRisk ? at("risk", 1) : null, example: at("example", 1), test: at("test", 2), status: at("status", 3) });
+  }
+  return rows;
+};
+const isQuestion = (r) => /question|vague/i.test(r.status);
+const isLater = (r) => /^(later|manual)\s*:\s*\S.{2,}/i.test(r.status);
+
 // ---------- which files changed ----------
 const changed = flag("--all")
   ? lines(git("ls-files")).concat(lines(git("ls-files", "--others", "--exclude-standard")))
@@ -111,6 +130,12 @@ for (const f of specs) {
       if (!rx(cfg.knownDefectAnnotation).test(block))
         add(`${f}:${ln(s)}`, "known-defect", "expected-failure test needs a known-defect annotation with a defect id.");
     }
+    // API test that proves only a success status, nothing about the body or schema
+    if (cfg.statusOnly) {
+      const block = text.slice(s, starts[i + 1] ?? text.length);
+      if (rx(cfg.statusOnly.status).test(block) && !rx(cfg.statusOnly.body).test(block))
+        add(`${f}:${ln(s)}`, "status-only", "the test checks only the status code. Also assert the body fields or the schema that the AC names.");
+    }
   });
 }
 
@@ -158,6 +183,29 @@ if (cfg.exportName && code.length) {
   }
 }
 
+// ---------- rule: performance plans (JMeter .jmx) carry their AC and a threshold ----------
+const perfRe = rx(cfg.perfPattern ?? "\\.jmx$");
+for (const f of changedSet.filter((x) => perfRe.test(x) && inScope(x))) {
+  const t = readFileSync(f, "utf8");
+  const hasAc = new RegExp(cfg.acTag.replace(/^@/, "")).test(t);
+  const hasLimit = rx(cfg.perfThreshold ?? 'name="(p\\d\\d_ms|threshold_ms|max_error_pct)"|<DurationAssertion').test(t);
+  if (!hasAc || !hasLimit)
+    add(f, "perf-threshold", `performance plan needs ${hasAc ? "" : "the AC id it proves (in TestPlan comments)"}${!hasAc && !hasLimit ? " and " : ""}${hasLimit ? "" : "a threshold (p95_ms variable or DurationAssertion) with the AC's exact number"}. Check results with scripts/kit/check-jtl.mjs.`);
+}
+
+// ---------- rule: no real personal data in new test code ----------
+if (cfg.realDataCheck !== false) {
+  const email = /[\w.+-]+@([\w-]+(?:\.[\w-]+)+)/g, okDomain = /(^|\.)(example\.(com|org|net)|test|example|invalid|local|localhost)$/i;
+  const iban = /\b[A-Z]{2}\d{2}[A-Z]{4}\d{6,26}\b/g;
+  for (const f of changedSet.filter((x) => inScope(x) && !x.startsWith("stories/") && (isSpec(x) || (cfg.codeExtensions ?? []).some((e) => x.endsWith(e))))) {
+    const text = readFileSync(f, "utf8"), fresh = addedLines(f), lnOf = (i) => text.slice(0, i).split("\n").length;
+    for (const m of text.matchAll(email)) if ((!fresh || fresh.has(lnOf(m.index))) && !okDomain.test(m[1]) && !m[0].startsWith("@"))
+      add(`${f}:${lnOf(m.index)}`, "real-data", `"${m[0]}" looks like a real e-mail address. Use a generated one on example.com.`);
+    for (const m of text.matchAll(iban)) if (!fresh || fresh.has(lnOf(m.index)))
+      add(`${f}:${lnOf(m.index)}`, "real-data", "looks like a real IBAN. Use a generated test value from a data builder.");
+  }
+}
+
 // ---------- rule: traceability (every AC in the stories has a test) ----------
 if (cfg.traceCommand) {
   const t = sh(cfg.traceCommand[0], cfg.traceCommand.slice(1));
@@ -171,52 +219,67 @@ if (!cfg.traceCommand && cfg.acGuard !== false && cfg.acTag) {
   const idRe = () => new RegExp(cfg.acTag.replace(/^@/, ""), "g");
   const ids = (files) => new Set(files.flatMap((f) => readFileSync(f, "utf8").match(idRe()) ?? []));
   const wanted = ids(all.filter((f) => f.startsWith(storiesDir) && /\.(md|txt|feature)$/i.test(f)));
-  const tested = ids(all.filter((f) => inScope(f) && !f.startsWith(storiesDir) && (isSpec(f) || f.endsWith(".feature"))));
-  const waiting = new Set();
-  if (existsSync(".work/STATE.md"))
-    for (const l of readFileSync(".work/STATE.md", "utf8").split(/\r?\n/)) {
-      const c = l.split("|").map((x) => x.trim());
-      if (!/^AC-/.test(c[1] ?? "")) continue;
-      if (/question|vague/i.test(c[4] ?? "") || /^(later|manual)\s*:\s*\S.{2,}/i.test(c[4] ?? "")) waiting.add(c[1]);
-    }
+  const tested = ids(all.filter((f) => inScope(f) && !f.startsWith(storiesDir) && (isSpec(f) || f.endsWith(".feature") || perfRe.test(f))));
+  const waiting = new Set((stateRows() ?? []).filter((r) => isQuestion(r) || isLater(r)).map((r) => r.id));
   for (const id of [...wanted].sort())
     if (!tested.has(id) && !waiting.has(id))
       add("traceability", "ac-coverage", `${id} has no test tagged with it. Add one, or mark it in .work/STATE.md as "question" (vague) or "later: <reason>".`);
 }
 
 // ---------- rule: the handover file is small and has expected values ----------
-const state = ".work/STATE.md";
-if (existsSync(state)) {
-  const s = readFileSync(state, "utf8").split(/\r?\n/);
-  if (s.length > 31) add(state, "state", `STATE.md has ${s.length} lines; keep it at 30 or fewer.`);
-  if (!s.some((l) => /^Next:/i.test(l.trim()))) add(state, "state", "STATE.md has no 'Next:' line.");
-  const rows = s.filter((l) => /^\|\s*AC-/.test(l.trim()));
-  if (!rows.length) add(state, "state", "STATE.md has no AC rows.");
-  for (const r of rows) {
-    const cells = r.split("|").map((c) => c.trim());
-    if (!cells[2] || cells[2].length < 8) add(state, "state", `row ${cells[1]}: no example with an expected value.`);
+const rowsNow = stateRows();
+if (rowsNow) {
+  const s = readFileSync(STATE, "utf8").split(/\r?\n/);
+  if (s.length > 31) add(STATE, "state", `STATE.md has ${s.length} lines; keep it at 30 or fewer.`);
+  if (!s.some((l) => /^Next:/i.test(l.trim()))) add(STATE, "state", "STATE.md has no 'Next:' line.");
+  const acRows = rowsNow.filter((r) => r.id.startsWith("AC-"));
+  if (!acRows.length) add(STATE, "state", "STATE.md has no AC rows.");
+  for (const r of rowsNow) if (r.example.length < 8) add(STATE, "state", `row ${r.id}: no example with an expected value.`);
+  // Risk-based order: every row has H/M/L; a high-risk AC is never put off.
+  for (const r of acRows) {
+    if (r.risk === null) continue;
+    if (!/^[HML]$/i.test(r.risk)) add(STATE, "risk", `${r.id} has no risk. Write H, M or L (impact x likelihood); test H first.`);
+    else if (/^H$/i.test(r.risk) && isLater(r)) add(STATE, "risk", `${r.id} is high risk (H): it cannot wait as "later". Test it now, or ask the human to lower its risk.`);
   }
   // A vague AC waits for the human: no test may claim it yet.
-  const questions = rows.map((r) => r.split("|").map((c) => c.trim())).filter((c) => /question|vague/i.test(c[4] ?? "")).map((c) => c[1]);
+  const questions = acRows.filter(isQuestion).map((r) => r.id);
   for (const f of specs) {
     const text = readFileSync(f, "utf8");
-    for (const q of questions) if (q && new RegExp(`(^|[^\\w-])@?${q.replace(/[-]/g, "\\-")}(?![\\w-])`).test(text))
+    for (const q of questions) if (new RegExp(`(^|[^\\w-])@?${q.replace(/[-]/g, "\\-")}(?![\\w-])`).test(text))
       add(f, "vague-ac-tested", `${q} is marked "question" in STATE.md, but a test is tagged with it. Ask the human for the expected value first.`);
   }
+  // Non-functional questions: a UI story needs an accessibility row, a sign-in / role story a security row.
+  const storyText = lines(git("ls-files", cfg.storiesDir ?? "stories/")).filter((f) => existsSync(f)).map((f) => readFileSync(f, "utf8")).join("\n");
+  const has = (id) => rowsNow.some((r) => r.id === id);
+  const ui = specs.some((f) => /@ui\b/.test(readFileSync(f, "utf8")));
+  if (ui && !has("NFR-A11Y") && !/accessib|a11y|wcag|screen reader|keyboard/i.test(storyText))
+    add(STATE, "nfr-question", 'UI story without an accessibility AC: add a row "NFR-A11Y | M | Proposed: <for example no serious axe errors on the page> | | question" for the human.');
+  if (/sign(s|ed)? ?in|log ?in|password|authori[sz]|authenticat|permission|\brole\b/i.test(storyText) && !has("NFR-SEC") && !/\b40[13]\b|forbidden|unauthori[sz]ed|lock(ed)? out/i.test(storyText))
+    add(STATE, "nfr-question", 'sign-in or role story without a security AC: add a row "NFR-SEC | H | Proposed: <for example a user without the role gets 403> | | question" for the human.');
 }
 
 // ---------- fresh run of the changed specs ----------
 let run = null;
 if ((flag("--run") || flag("--repeat")) && specs.length) {
   const repeat = Number(opt("--repeat", "1"));
-  const files = specs.map((f) => (cfg.testTarget ? f.replace(rx(cfg.testTarget.from), cfg.testTarget.to) : f));
+  // Only runnable specs go to the runner (Cucumber: .feature files, not step files). Only steps changed: run them all.
+  let runnable = cfg.runSpecPattern ? specs.filter((f) => rx(cfg.runSpecPattern).test(f)) : specs;
+  if (!runnable.length && cfg.runAllSpecs) runnable = [cfg.runAllSpecs];
+  const files = runnable.map((f) => (cfg.testTarget ? f.replace(rx(cfg.testTarget.from), cfg.testTarget.to) : f));
+  const nativeRepeat = cfg.testCommand.includes("{repeat}");
   const cmd = cfg.testCommand.flatMap((a) => (a === "{specs}" ? files : a === "{repeat}" ? [String(repeat)] : [a.replace("{specs,}", files.join(","))]))
     .filter((a, i, arr) => !(repeat === 1 && cfg.repeatFlag && (a === cfg.repeatFlag || arr[i - 1] === cfg.repeatFlag)));
-  const r = sh(cmd[0], cmd.slice(1), { shell: cmd[0] !== "node" });
-  const out = (r.stdout ?? "") + (r.stderr ?? "");
-  // The LAST match is the summary (Maven prints one line per class, then the total).
-  const num = (re) => Number([...out.matchAll(new RegExp(re.source, "g"))].pop()?.[1] ?? 0);
-  run = { passed: num(rx(cfg.resultRegex.passed)), failed: num(rx(cfg.resultRegex.failed)) + num(rx(cfg.resultRegex.errors ?? "$^")), skipped: num(rx(cfg.resultRegex.skipped)), flaky: num(rx(cfg.resultRegex.flaky ?? "$^")), exit: r.status, specs: files };
+  // A runner without a repeat option (Maven, Cypress) is started N times: flakiness shows up the same way.
+  const outs = [], codes = [];
+  for (let k = 0; k < (nativeRepeat ? 1 : repeat); k++) {
+    const r = sh(cmd[0], cmd.slice(1), { shell: cmd[0] !== "node" });
+    outs.push((r.stdout ?? "") + (r.stderr ?? "")); codes.push(r.status);
+  }
+  const out = outs.join("\n");
+  // Summary per start: the LAST match (Maven prints one line per class, then the total), or the SUM (Cypress prints one block per spec).
+  const one = (o, re) => { const all = [...o.matchAll(new RegExp(re.source, "g"))].map((m) => Number(m[1])); return cfg.resultSum ? all.reduce((a, b) => a + b, 0) : all.pop() ?? 0; };
+  const num = (re) => outs.reduce((a, o) => a + one(o, re), 0);
+  run = { passed: num(rx(cfg.resultRegex.passed)), failed: num(rx(cfg.resultRegex.failed)) + num(rx(cfg.resultRegex.errors ?? "$^")), skipped: num(rx(cfg.resultRegex.skipped)), flaky: num(rx(cfg.resultRegex.flaky ?? "$^")), exit: codes.find((c) => c !== 0) ?? 0, specs: files };
   if (run.exit !== 0 || run.failed || run.passed === 0 || run.skipped || run.flaky)
     add("run", "fresh-run", `fresh run: passed=${run.passed} failed=${run.failed} skipped=${run.skipped} flaky=${run.flaky} exit=${run.exit}. ${out.trim().split("\n").slice(-6).join(" / ")}`);
 }
