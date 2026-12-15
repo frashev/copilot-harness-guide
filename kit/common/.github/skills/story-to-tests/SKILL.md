@@ -10,6 +10,7 @@ If `.work/STATE.md` already exists for this story, use the `continue-story` skil
 2. **Reuse inventory.** List what already exists for this story: fixtures, clients, data builders, UI helpers / page objects, step definitions (grep exported names). Write it down before any code.
 3. **Write `.work/STATE.md`** from `STATE.template.md` (max 30 lines). One row per AC with a concrete example: "given <data>, when <action>, then <exact expected value>".
    **Vague AC** (no measurable expected value, for example "quickly", "soon", "user-friendly", "appropriate", "as expected"): do NOT write a test for it and do NOT tag any test with its id. Set its Status to `question`, write a proposed concrete example for the human to approve (for example "a new message shows in the inbox within 5 s"), and list it under "Questions" in the final answer. The check rejects a test tagged with an AC whose status is `question`.
+   **Every AC is covered (AC guard).** Each AC id in the story must end with a test tagged with it, or a STATE.md row with Status `question` or `later: <reason>` (for example `later: needs audit DB access, low risk`). A bare `later` without a reason is rejected. Never drop an AC silently.
    Other unclear points:
    - pair mode: ask the human ONE question, then continue;
    - autonomous mode: write the assumption under `Assumptions:` and STOP if it would decide an expected result.
