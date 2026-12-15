@@ -2,9 +2,9 @@
 
 Goal: GitHub Copilot (CLI, VS Code, JetBrains) writes tests that fit an existing framework, reuse its steps, and prove "done" with a check the agent cannot change.
 
-Status: **draft, not yet lab-tested on Filip's framework.** TypeScript part is aligned with `ado-playwright` (feature slices, `@AC-` tags, `scripts/trace.mjs`). The Java part was checked on 15.12 on a small JUnit 5 + REST-assured project against the refund lab API (5 tests pass; skip, sleep, raw HTTP, print, helper, missing or removed AC tag, changed assertion and failing or erroring tests are all caught). Not yet checked with Cucumber runs or with Copilot writing the Java tests. Adapt the paths in `java/kit.config.json` to your framework.
+Status: **draft, lab-tested on a copy of an ado-playwright framework.** TypeScript part is aligned with `ado-playwright` (feature slices, `@AC-` tags, `scripts/trace.mjs`). The Java part was checked on 15.12 on a small JUnit 5 + REST-assured project against the refund lab API (5 tests pass; skip, sleep, raw HTTP, print, helper, missing or removed AC tag, changed assertion and failing or erroring tests are all caught). Not yet checked with Cucumber runs or with Copilot writing the Java tests. Adapt the paths in `java/kit.config.json` to your framework.
 
-## The 3 approved examples (frozen; only Filip changes them)
+## The 3 approved examples (frozen; only the human owner changes them)
 1. **Reuse, not copy.** A new test calls existing steps, clients or fixtures. A new step only if none fits, only in the steps place. Reject: a passing test with a helper copied into the spec. -> rules `helper-in-spec`, `duplicate`, `location`.
 2. **Proof, not a claim.** At done: table AC -> tagged test -> result of a fresh run on the current commit; the same check runs in CI; a product defect is a known-defect test, never skipped, relaxed or left red. Reject: 0 tests run, a skip, a relaxed assertion. -> `fresh-run`, `skip`, `assertion-changed`, `known-defect`, `ac-tag`, CI steps.
 3. **New chat with small context.** "continue STORY-123" reads only `.work/STATE.md` (30 lines max) and continues from the next open AC. Reject: redoing done ACs, or STATE.md without expected values. -> skill `continue-story`, rule `state`.
