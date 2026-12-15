@@ -19,6 +19,11 @@ Time: about 2 hours. Cost: about 10–20 Copilot credits for step 4.
 
 Unzip this package to a folder, for example `C:\work\copilot-kit-work-test`. Open PowerShell in that folder.
 
+**Using the git repo instead of the zip?** (`git clone` or `git pull` of copilot-harness-guide)
+- Run step 2 from the repo root: `node --test --test-reporter=tap kit\tests\kit.test.mjs`.
+- For steps 3–4, open PowerShell in `kit\work-laptop`. There, "the package folder" = `kit\work-laptop`, and `<package>\kit` = the repo's `kit` folder.
+- Put `my-kit.config.json` in `kit\work-laptop`. Results go to `kit\work-laptop\runs\`. Both are git-ignored, so they never get committed.
+
 ---
 
 ## Step 1 — Sign in to Copilot CLI with the work account
@@ -35,7 +40,7 @@ Pick one strong model name from the list and use it in all runs below. Write it 
 ```
 node --test --test-reporter=tap kit\tests\kit.test.mjs
 ```
-**Expected:** the last lines show `# pass 18` and `# fail 0`.
+**Expected:** the last lines show `# pass 21` and `# fail 0`.
 If anything fails, stop and send me the names of the failing tests (no other output).
 
 ## Step 3 — Fit the kit to your framework
