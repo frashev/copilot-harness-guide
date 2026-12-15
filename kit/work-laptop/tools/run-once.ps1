@@ -17,12 +17,13 @@ param(
   [ValidateSet("full","part1","continue")][string]$Mode = "full",
   [string]$Reuse = "",                          # for -Mode continue: the work folder of the part1 run
   [int]$MaxCredits = 80,
-  [string]$Out = "$PSScriptRoot\..\runs",
+  [string]$Out = "",                            # default: runs\ next to this package
   [string]$Copilot = "copilot",
   [switch]$DryRun
 )
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = "Continue"   # git prints warnings on stderr; real errors are checked below
 $Pkg = (Resolve-Path "$PSScriptRoot\..").Path
+if (-not $Out) { $Out = "$Pkg\runs" }
 $Kit = if (Test-Path "$Pkg\kit\common") { "$Pkg\kit" } else { (Resolve-Path "$Pkg\..").Path }   # zip layout, or kit\work-laptop inside the repo
 $StoryName = Split-Path $Story -Leaf
 $StoryId = ([regex]::Match($StoryName, '^[A-Z]+-\d+')).Value
@@ -33,7 +34,8 @@ New-Item -ItemType Directory -Force $Run | Out-Null
 
 if ($Reuse) { $Work = $Reuse } else {
   $Work = "$Run\work"
-  git clone -q $Repo $Work
+  git -c core.autocrlf=false clone -q $Repo $Work 2>&1 | Out-Null
+  if (-not (Test-Path "$Work\.git")) { throw "git clone of $Repo failed" }
   if (Test-Path "$Repo\node_modules") { cmd /c mklink /J "$Work\node_modules" "$Repo\node_modules" | Out-Null }
   New-Item -ItemType Directory -Force "$Work\stories" | Out-Null
   Copy-Item $Story "$Work\stories\"
@@ -44,7 +46,7 @@ if ($Reuse) { $Work = $Reuse } else {
   }
   Add-Content "$Work\.gitignore" "`n.work/"
   Push-Location $Work
-  git config core.autocrlf false; git add -A; git -c user.email=lab@local -c user.name=lab commit -qm "test base"; git tag kit-base
+  git config core.autocrlf false; git config core.safecrlf false; git add -A 2>&1 | Out-Null; git -c user.email=lab@local -c user.name=lab commit -qm "test base"; git tag kit-base
   Pop-Location
 }
 
