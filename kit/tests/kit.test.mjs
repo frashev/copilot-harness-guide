@@ -359,3 +359,166 @@ test("AC guard (built in, no trace script): every story AC needs a tagged test, 
   assert.deepEqual(r.findings.filter((f) => f.rule === "ac-coverage"), []);
   rmSync(d, { recursive: true, force: true });
 });
+
+// ======================= EBRD stack examples A–F (frozen 15.12) =======================
+// Fake Cypress: prints one result block per spec, like `cypress run`. ".fake-result" = "fail" makes one test fail.
+const FAKE_CY = `const fs = require("fs"); const a = process.argv; const specs = a[a.indexOf("--spec") + 1].split(",");
+fs.appendFileSync(".cy-calls.txt", specs.join(",") + "\\n");
+const fail = fs.existsSync(".fake-result") && fs.readFileSync(".fake-result", "utf8").includes("fail");
+let bad = 0; for (const s of specs) { const f = fail && s === specs[0] ? 1 : 0; bad += f;
+  console.log("  Running:  " + s + "\\n  │ Tests:        2 │\\n  │ Passing:      " + (2 - f) + " │\\n  │ Failing:      " + f + " │\\n  │ Pending:      0 │\\n  │ Skipped:      0 │"); }
+process.exit(bad ? 1 : 0);`;
+const FEATURE = `@AC-PAY-7-1 @ui
+Feature: Partial refund
+
+  @AC-PAY-7-1 @ui
+  Scenario: refund part of a payment
+    Given a paid order of 100 EUR
+    When the clerk refunds 40 EUR
+    Then the order shows refunded 40 EUR
+`;
+function cyRepo() {
+  const d = mkdtempSync(path.join(tmpdir(), "kitc-"));
+  const w = (f, s) => { mkdirSync(path.dirname(path.join(d, f)), { recursive: true }); writeFileSync(path.join(d, f), s); };
+  cpSync(path.join(kit, "common"), d, { recursive: true });
+  cpSync(path.join(kit, "typescript-cypress"), d, { recursive: true });
+  w("node_modules/cypress/bin/cypress", FAKE_CY);
+  w(".gitignore", "node_modules/\n.work/\n.fake-result\n.cy-calls.txt\n");
+  w("stories/PAY-7-partial-refund.md", "AC-PAY-7-1 partial refund shown\n");
+  w("cypress/e2e/refunds/partial-refund.feature", FEATURE);
+  w("cypress/support/step_definitions/refunds.steps.ts", `import { Given, When, Then } from "@badeball/cypress-cucumber-preprocessor";\nimport { orderPage } from "../../pages/order.page";\nGiven("a paid order of {int} EUR", (n: number) => { orderPage.openPaidOrder(n); });\n`);
+  w("cypress/pages/order.page.ts", `export const orderPage = { openPaidOrder(n: number) { cy.get("[data-test=order]").should("contain", n); } };\n`);
+  for (const a of [["init", "-q"], ["config", "user.email", "t@t"], ["config", "user.name", "t"], ["add", "-A"], ["commit", "-qm", "base"]]) run(d, "git", a);
+  return { d, w, read: (f) => readFileSync(path.join(d, f), "utf8") };
+}
+
+test("A. Cypress+Cucumber: Scenario without AC tag, cy.wait(ms) and raw selectors in steps are rejected; page objects may use cy.get", () => {
+  const { d, w } = cyRepo();
+  assert.equal(check(d).code, 0, JSON.stringify(check(d).findings));
+  w("cypress/e2e/refunds/partial-refund.feature", FEATURE.replace(/^@AC-PAY-7-1 @ui\n/, "") + "\n  @ui\n  Scenario: no tag\n    Given a paid order of 5 EUR\n");
+  w("cypress/support/step_definitions/refunds.steps.ts", readFileSync(path.join(d, "cypress/support/step_definitions/refunds.steps.ts"), "utf8") + `When("the clerk refunds {int} EUR", (n: number) => { cy.wait(5000); cy.get(".btn-primary").click(); });\n`);
+  w("cypress/pages/order.page.ts", `export const orderPage = { openPaidOrder(n: number) { cy.get("[data-test=order]").should("contain", n); }, refund() { cy.get("[data-test=refund]").click(); } };\n`);
+  const r = check(d);
+  assert.deepEqual(r.findings.map((f) => `${f.rule} ${f.file}`).sort(), [
+    "ac-tag cypress/e2e/refunds/partial-refund.feature:9",
+    "raw-selector cypress/support/step_definitions/refunds.steps.ts:4",
+    "sleep cypress/support/step_definitions/refunds.steps.ts:4",
+  ]);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("A. Cypress: results are summed over specs; --repeat runs N times when the runner has no repeat flag; steps-only change runs all features", () => {
+  const { d, w, read } = cyRepo();
+  w("cypress/e2e/refunds/full-refund.feature", "@AC-PAY-7-1 @ui\nFeature: Full\n\n  @AC-PAY-7-1 @ui\n  Scenario: full\n    Given a paid order of 10 EUR\n");
+  w("cypress/e2e/refunds/partial-refund.feature", FEATURE + "\n  @AC-PAY-7-1 @ui\n  Scenario: second\n    Given a paid order of 7 EUR\n");
+  let r = check(d, "--run", "--repeat", "3");
+  assert.equal(r.code, 0, JSON.stringify(r.findings));
+  assert.equal(r.run.passed, 2 * 2 * 3); // 2 specs x 2 tests x 3 repeats
+  assert.equal(read(".cy-calls.txt").trim().split("\n").length, 3);
+  w(".fake-result", "fail");
+  r = check(d, "--run");
+  assert.equal(r.run.failed, 1); assert.deepEqual(rules(r), ["fresh-run"]);
+  run(d, "git", ["checkout", "--", "."]); rmSync(path.join(d, ".fake-result")); rmSync(path.join(d, ".cy-calls.txt"));
+  rmSync(path.join(d, "cypress/e2e/refunds/full-refund.feature"));
+  w("cypress/support/step_definitions/refunds.steps.ts", readFileSync(path.join(d, "cypress/support/step_definitions/refunds.steps.ts"), "utf8") + `Then("the order shows refunded {int} EUR", (n: number) => { orderPage.openPaidOrder(n); });\n`);
+  r = check(d, "--run");
+  assert.equal(r.code, 0, JSON.stringify(r.findings));
+  assert.match(read(".cy-calls.txt"), /cypress\/e2e\/\*\*\/\*\.feature/);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("B. REST-assured: a new test that checks only the status code is rejected; a body or schema check passes; a changed old status is rejected", () => {
+  const { d, w } = javaRepo();
+  const add = (body) => w("src/test/java/lab/tests/RefundTest.java", JTEST.replace(/}\n$/, `
+    @Tag("AC-LAB-42-2")
+    @Test
+    void refundIsListed() {
+${body}
+    }
+}
+`));
+  add(`        client.refunds(payment).then().statusCode(200);`);
+  assert.deepEqual(rules(check(d)), ["status-only"]);
+  add(`        client.refunds(payment).then().statusCode(200).body("items[0].status", equalTo("REFUNDED"));`);
+  assert.deepEqual(rules(check(d)), []);
+  add(`        client.refunds(payment).then().statusCode(200).body(matchesJsonSchemaInClasspath("refunds.json"));`);
+  assert.deepEqual(rules(check(d)), []);
+  w("src/test/java/lab/tests/RefundTest.java", JTEST.replace("isEqualTo(202)", "isEqualTo(200)"));
+  assert.ok(rules(check(d)).includes("assertion-changed"));
+  w("src/test/java/lab/tests/RefundTest.java", JTEST.replace(/}\n$/, `
+    @Tag("AC-LAB-42-2")
+    @Test
+    void rawCall() {
+        given().when().get("/refunds").then().statusCode(200).body("x", equalTo(1));
+    }
+}
+`));
+  assert.deepEqual(rules(check(d)), ["raw-http"]);
+  rmSync(d, { recursive: true, force: true });
+});
+
+const JMX = (extra) => `<?xml version="1.0" encoding="UTF-8"?>
+<jmeterTestPlan version="1.2"><hashTree><TestPlan testname="AC-PAY-7-4 refund p95">
+<stringProp name="TestPlan.comments">AC-PAY-7-4: p95 under 800 ms at 50 users</stringProp></TestPlan><hashTree>
+<ThreadGroup testname="refunds"><stringProp name="ThreadGroup.num_threads">50</stringProp></ThreadGroup>
+${extra}
+</hashTree></hashTree></jmeterTestPlan>
+`;
+
+test("C. JMeter: a .jmx needs an AC id and a threshold; check-jtl fails when p95 or the error rate is over the limit", () => {
+  const { d, w } = cyRepo();
+  w("perf/refund-load.jmx", JMX(""));
+  assert.deepEqual(rules(check(d)), ["perf-threshold"]);
+  w("perf/refund-load.jmx", JMX(`<elementProp name="p95_ms" elementType="Argument"><stringProp name="Argument.value">800</stringProp></elementProp>`));
+  assert.deepEqual(rules(check(d)), []);
+  w("perf/refund-load.jmx", JMX(`<DurationAssertion testname="max 800"><stringProp name="DurationAssertion.duration">800</stringProp></DurationAssertion>`).replace(/AC-PAY-7-4/g, "refund"));
+  assert.deepEqual(rules(check(d)), ["perf-threshold"]);
+  const jtl = (ms, bad = 0) => "timeStamp,elapsed,label,responseCode,success\n" + ms.map((m, i) => `1,${m},refund,200,${i < bad ? "false" : "true"}`).join("\n") + "\n";
+  w("res-ok.jtl", jtl([...Array(95).fill(300), ...Array(5).fill(2000)]));
+  w("res-slow.jtl", jtl([...Array(90).fill(300), ...Array(10).fill(2000)]));
+  w("res-err.jtl", jtl(Array(100).fill(300), 3));
+  const jt = (f, ...a) => run(d, "node", ["scripts/kit/check-jtl.mjs", "--jtl", f, "--p95", "800", ...a]);
+  let r = jt("res-ok.jtl"); assert.equal(r.status, 0, r.stdout + r.stderr); assert.match(r.stdout, /p95=300/);
+  r = jt("res-slow.jtl"); assert.equal(r.status, 1); assert.match(r.stdout, /p95=2000 .*over 800/);
+  r = jt("res-err.jtl", "--max-error-pct", "1"); assert.equal(r.status, 1); assert.match(r.stdout, /errors=3\.0%/);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("D. Test data: hard-coded ids from a shared environment and real-looking personal data are rejected; builders and example.com pass", () => {
+  const { d, w } = repo();
+  const t = (body) => w("features/booking/booking.api.spec.ts", SPEC + `\ntest("x", { tag: ["@AC-BOOK-2-4", "@api"] }, async ({ bookingClient }) => {\n${body}\n});\n`);
+  t(`  const r = await bookingClient.create({ roomid: 1, accountId: 48213 });\n  expect(r.status()).toBe(201);\n  expect(await r.json()).toMatchObject({ roomid: 1 });`);
+  assert.deepEqual(rules(check(d)), ["hard-data"]);
+  t(`  const r = await bookingClient.create({ email: "jane.doe@gmail.com", iban: "GB33BUKB20201555555555" });\n  expect(r.status()).toBe(201);\n  expect(await r.json()).toMatchObject({ roomid: 1 });`);
+  assert.deepEqual(rules(check(d)), ["real-data", "real-data"]);
+  t(`  const r = await bookingClient.create(buildBookingPayload({ email: "guest-1@example.com" }));\n  expect(r.status()).toBe(201);\n  expect(await r.json()).toMatchObject({ roomid: 1 });`);
+  assert.deepEqual(rules(check(d)), []);
+  rmSync(d, { recursive: true, force: true });
+});
+
+const STATE_RISK = (rows) => `# STATE BOOK-2\n| AC | Risk | Example | Test | Status |\n|---|---|---|---|---|\n${rows}\nNext: none\n`;
+test("E. Risk order: every AC row has a risk H/M/L; a high-risk AC cannot wait as 'later'; a low-risk one can, with a reason", () => {
+  const { d, w } = repo();
+  w("stories/BOOK.md", "AC-BOOK-2-4 overlap\nAC-BOOK-2-5 audit\n"); run(d, "git", ["commit", "-qam", "s"]);
+  w(".work/STATE.md", STATE_RISK("| AC-BOOK-2-4 | H | overlap; then 409 exact | t | done |\n| AC-BOOK-2-5 | H | audit row written | | later: needs audit DB |\n"));
+  let r = check(d);
+  assert.deepEqual(r.findings.filter((f) => f.rule === "risk").map((f) => f.msg.slice(0, 40)), ["AC-BOOK-2-5 is high risk (H): it cannot "]);
+  w(".work/STATE.md", STATE_RISK("| AC-BOOK-2-4 | H | overlap; then 409 exact | t | done |\n| AC-BOOK-2-5 | L | audit row written | | later: needs audit DB |\n"));
+  r = check(d); assert.deepEqual(r.findings.filter((f) => ["risk", "ac-coverage", "state"].includes(f.rule)), []);
+  w(".work/STATE.md", STATE_RISK("| AC-BOOK-2-4 |  | overlap; then 409 exact | t | done |\n| AC-BOOK-2-5 | L | audit row written | | later: needs audit DB |\n"));
+  r = check(d); assert.deepEqual(r.findings.filter((f) => f.rule === "risk").length, 1);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("F. Non-functional: a UI or login story needs NFR question rows (accessibility, security); a test tagged with them is not required", () => {
+  const { d, w } = cyRepo();
+  w("stories/PAY-7-partial-refund.md", "AC-PAY-7-1 the clerk signs in with a password and sees the partial refund\n"); run(d, "git", ["commit", "-qam", "s"]);
+  w("cypress/e2e/refunds/partial-refund.feature", FEATURE + "\n  @AC-PAY-7-1 @ui\n  Scenario: second\n    Given a paid order of 7 EUR\n");
+  w(".work/STATE.md", "# STATE PAY-7\n| AC | Risk | Example | Test | Status |\n|---|---|---|---|---|\n| AC-PAY-7-1 | H | paid 100; refund 40; shows 40 | t | done |\nNext: none\n");
+  let r = check(d);
+  assert.deepEqual(r.findings.filter((f) => f.rule === "nfr-question").map((f) => f.msg.match(/NFR-\w+/)[0]).sort(), ["NFR-A11Y", "NFR-SEC"]);
+  w(".work/STATE.md", "# STATE PAY-7\n| AC | Risk | Example | Test | Status |\n|---|---|---|---|---|\n| AC-PAY-7-1 | H | paid 100; refund 40; shows 40 | t | done |\n| NFR-A11Y | M | Proposed: no serious axe errors on the refund page | | question |\n| NFR-SEC | H | Proposed: a clerk without refund role gets 403 | | question |\nNext: none\n");
+  r = check(d);
+  assert.deepEqual(r.findings, []);
+  rmSync(d, { recursive: true, force: true });
+});
