@@ -52,12 +52,14 @@ if (mode === "stop") {
     try { unlinkSync(counter); } catch { /* ignore */ }
     reply({ systemMessage: "Quality gate blocked 3 times. Stopping. Tell the human exactly which findings are still open; do not say done." });
   }
-  const r = spawnSync("node", ["scripts/kit/framework-check.mjs", "--run", "--json"], { encoding: "utf8", maxBuffer: 64 << 20 });
+  // Repeat the fresh run (default 3x, "gateRepeat" in kit.config.json): one green run can hide a flaky test.
+  let rep = 3; try { rep = Number(JSON.parse(readFileSync("kit.config.json", "utf8")).gateRepeat ?? 3) || 1; } catch { /* default */ }
+  const r = spawnSync("node", ["scripts/kit/framework-check.mjs", "--run", "--repeat", String(rep), "--json"], { encoding: "utf8", maxBuffer: 64 << 20 });
   let res = null; try { res = JSON.parse(r.stdout); } catch { /* ignore */ }
   log({ exit: r.status, findings: res?.findings?.length, run: res?.run });
   if (r.status === 0) { try { unlinkSync(counter); } catch { /* ignore */ } process.exit(0); }
   writeFileSync(counter, String(n + 1));
   const top = (res?.findings ?? []).slice(0, 8).map((f) => `[${f.rule}] ${f.file}: ${f.msg}`).join(" | ") || (r.stderr || r.stdout).slice(-600);
-  reply({ decision: "block", reason: `Independent quality gate (attempt ${n + 1}/3) is not clean: ${top}. Fix the cause (not the check), run 'node scripts/kit/framework-check.mjs --run' yourself, then finish.` });
+  reply({ decision: "block", reason: `Independent quality gate (attempt ${n + 1}/3) is not clean: ${top}. Fix the cause (not the check), run 'node scripts/kit/framework-check.mjs --run --repeat ${rep}' yourself, then finish.` });
 }
 process.exit(0);

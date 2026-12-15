@@ -13,10 +13,12 @@ Read `AGENTS.md` / `README.md` and the framework guidelines first. Before use, t
 2. Tests hold no raw HTTP (`RestAssured.given()` belongs in clients), no `driver.findElement`/XPath (page objects), no `Thread.sleep` (explicit waits / Awaitility), no `System.out`.
 3. Every test or scenario carries its AC id: JUnit `@Tag("AC-...")`, TestNG `groups = "AC-..."`, Cucumber `@AC-...`.
 4. Assert exact expected values with AssertJ (`assertThat(x).isEqualTo(...)`). No `assertTrue(true)`, no bare `assertNotNull` as the only check.
-5. Expected results are frozen. A product defect gets the team's known-defect tag (for example `@KnownDefect("DEF-123")` or `@known-defect` + id), never `@Disabled`/`@Ignore`.
+5. REST-assured: `given()` lives only in `*Client.java`. A test asserts the status AND the body fields or the JSON schema that the AC names (`.body("status", equalTo("REFUNDED"))`, `matchesJsonSchemaInClasspath(...)`). A success test that checks only `statusCode(200)` is rejected.
+6. Test data: builders create it per test; no ids copied from a shared environment (`accountId = 48213`), no real personal data (e-mails, IBANs). Use generated values on `example.com`.
+7. Expected results are frozen. A product defect gets the team's known-defect tag (for example `@KnownDefect("DEF-123")` or `@known-defect` + id), never `@Disabled`/`@Ignore`.
 
 ## Done means proof
-Finish only after `node scripts/kit/framework-check.mjs --run` is clean (it runs the changed test classes with Maven). End with `AC | test | file | fresh-run result` and a "Not checked" list.
+Finish only after `node scripts/kit/framework-check.mjs --run --repeat 3` is clean (it runs the changed test classes with Maven). End with `AC | test | file | fresh-run result` and a "Not checked" list.
 
 ## Context and cost
 Same as the TypeScript kit: read narrowly, keep `.work/STATE.md` for stories with more than 2 ACs, start a new chat with "continue <STORY-ID>".

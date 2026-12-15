@@ -1,0 +1,26 @@
+# Copilot instructions: test automation framework (Cypress + Cucumber + TypeScript)
+
+You work inside an existing Cypress framework with Cucumber (BDD). Add or fix scenarios that fit it; do not invent a new style.
+Read `AGENTS.md` / `README.md` and the framework guidelines first. Before use, the team adapts the paths below and `kit.config.json`.
+
+## Layout (adapt to your repo)
+- Features: `cypress/e2e/<area>/<name>.feature` (Gherkin, business words only).
+- Step definitions: `cypress/support/step_definitions/<area>.steps.ts` (thin: call page objects and API clients).
+- Page objects: `cypress/pages/<name>.page.ts` (all selectors live here, `data-test` attributes first).
+- API clients: `cypress/support/api/<name>.api.ts` (all `cy.request` calls live here). Data builders: `cypress/support/data/<name>.data.ts`.
+- Performance plans: `perf/<name>.jmx` (JMeter), checked with `scripts/kit/check-jtl.mjs`.
+- `stories/` or the linked work item: acceptance criteria with ids `AC-<STORY>-<n>-<m>`. Human-owned: never edit.
+
+## Rules (enforced by `scripts/kit/framework-check.mjs`)
+1. Reuse first. Before writing a step, search existing step text (Cucumber expressions) and page objects. Reuse the exact step text. A new step goes into the area's `.steps.ts`; no helper functions in step files.
+2. Every Scenario carries its AC tag and a type tag on the lines above it: `@AC-PAY-7-1 @ui` (or `@api`).
+3. Steps hold no raw selectors (`cy.get('.x')`), no `cy.request`, no fixed waits (`cy.wait(5000)`). Wait for a state: `cy.intercept(...).as('x')` + `cy.wait('@x')`, or `should()` on the element.
+4. Assert the exact expected value from the AC (`should('have.text', '40.00 EUR')`). `should('exist')` alone is not a check. API steps assert the body or schema, not only the status.
+5. Test data: create it in the test through a builder or the API client and use what it returns. No ids copied from a shared environment. No real personal data (names, e-mails, IBANs): generated values on `example.com`.
+6. Expected results are frozen. Product disagrees? Tag the scenario `@known-defect` and put `# known-defect: DEF-123 <one line>` as the first line under `Scenario:`. Never `@skip`, `@wip`, `@only`.
+
+## Done means proof
+Finish only after `node scripts/kit/framework-check.mjs --run --repeat 3` is clean (it runs the changed features with `cypress run`). End with `AC | scenario | file | fresh-run result` and a "Not checked" list.
+
+## Context and cost
+Read narrowly. Keep `.work/STATE.md` for stories with more than 2 ACs (skill `story-to-tests`); start a new chat with "continue <STORY-ID>".

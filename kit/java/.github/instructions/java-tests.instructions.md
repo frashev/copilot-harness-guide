@@ -5,7 +5,7 @@ applyTo: "src/test/**/*.java,src/test/**/*.feature"
 
 - One behaviour per test method / scenario. Name says the behaviour (`overlappingBookingIsRejectedWithConflict`).
 - Gherkin: reuse existing step text exactly; search `**/steps/*Steps.java` for the Cucumber expression before adding one. Keep steps declarative (business words, no clicks/selectors).
-- API: client method + response model (POJO/record) + schema or field assertions with AssertJ. Assert status and the exact fields that the AC names.
+- API (REST-assured): client method returns the `Response` or a model; the test asserts status AND body fields or schema (`body(...)`, `matchesJsonSchemaInClasspath`, `as(Model.class)` + AssertJ). Status alone is not a check for a success case.
 - UI: page object methods only; waits live inside page objects.
 - Data: builders with unique values per test; cleanup in `@AfterEach`/hooks, not in the test body.
 - Independent and parallel-safe tests: no order (`@Order` only with a written reason), no static mutable state.

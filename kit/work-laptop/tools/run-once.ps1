@@ -10,7 +10,7 @@ Examples (PowerShell, from the package folder):
 param(
   [Parameter(Mandatory)][string]$Repo,          # your local test repo (git). It is cloned, never changed.
   [Parameter(Mandatory)][string]$Story,         # story file with AC lines (see story-template.md)
-  [Parameter(Mandatory)][ValidateSet("typescript-playwright","java")][string]$Stack,
+  [Parameter(Mandatory)][ValidateSet("typescript-playwright","typescript-cypress","java")][string]$Stack,
   [Parameter(Mandatory)][string]$Label,         # A1-plain, A2-plain, B1-kit, B2-kit, C1-continue ...
   [string]$Model = "auto",                      # pin one model for a fair A/B, e.g. the name from /model
   [switch]$WithKit,

@@ -1,6 +1,8 @@
 {
   "stack": "typescript-playwright",
-  "codeExtensions": [".ts"],
+  "codeExtensions": [
+    ".ts"
+  ],
   "specPattern": "\\.spec\\.ts$",
   "specLocation": "^features/([a-z0-9-]+)/\\1\\.(api|ui)\\.spec\\.ts$",
   "allowedNewFiles": [
@@ -9,7 +11,18 @@
     "^features/[a-z0-9-]+/[a-z0-9-]+\\.client\\.ts$",
     "^shared/[a-z0-9-]+\\.ts$"
   ],
-  "protected": ["stories/", "scripts/kit/", "scripts/trace.mjs", "scripts/verify.mjs", ".github/hooks/", "kit.config.json", "playwright.config.ts", "eslint.config.", "tsconfig.json", "azure-pipelines.yml"],
+  "protected": [
+    "stories/",
+    "scripts/kit/",
+    "scripts/trace.mjs",
+    "scripts/verify.mjs",
+    ".github/hooks/",
+    "kit.config.json",
+    "playwright.config.ts",
+    "eslint.config.",
+    "tsconfig.json",
+    "azure-pipelines.yml"
+  ],
   "testStart": "\\btest(?:\\.fail)?\\(\\s*[\"'`]",
   "tagWindow": 400,
   "acTag": "@AC-[A-Z]+-\\d+-\\d+",
@@ -18,14 +31,51 @@
   "knownDefectStart": "^test\\.fail\\(",
   "knownDefectAnnotation": "type:\\s*[\"']known-defect[\"'][^}]*description:\\s*[\"'][^\"']*[A-Z]+-\\d+",
   "forbiddenInSpecs": [
-    { "id": "focus", "re": "\\.only\\(", "why": "focused test (.only) hides the rest of the suite." },
-    { "id": "skip", "re": "\\.(skip|fixme)\\(", "why": "skipped test. Report a product defect with test.fail + known-defect annotation instead." },
-    { "id": "sleep", "re": "waitForTimeout\\(", "why": "fixed sleep. Wait for a state with web-first assertions." },
-    { "id": "raw-locator", "re": "page\\.locator\\(|\\$\\(|xpath=", "why": "raw locator in a spec. Locators live in <slice>.ui.ts with role/label/test-id queries." },
-    { "id": "raw-http", "re": "\\bfetch\\(|\\brequest\\.(get|post|put|patch|delete)\\(|newContext\\(", "why": "raw HTTP in a spec. Go through the slice client (<slice>.client.ts)." },
-    { "id": "any", "re": ":\\s*any\\b|\\bas any\\b", "why": "'any' type. Use the Zod schema type." },
-    { "id": "deep-import", "re": "from\\s+[\"']\\.\\./[a-z0-9-]+/", "why": "deep import into another slice. Import from its barrel ('../<slice>')." },
-    { "id": "weak-assert", "re": "expect\\([^)]*\\)\\.(toBeTruthy|toBeDefined)\\(\\)|expect\\(true\\)", "why": "weak assertion. Assert the exact expected value from the AC." }
+    {
+      "id": "focus",
+      "re": "\\.only\\(",
+      "why": "focused test (.only) hides the rest of the suite."
+    },
+    {
+      "id": "skip",
+      "re": "\\.(skip|fixme)\\(",
+      "why": "skipped test. Report a product defect with test.fail + known-defect annotation instead."
+    },
+    {
+      "id": "sleep",
+      "re": "waitForTimeout\\(",
+      "why": "fixed sleep. Wait for a state with web-first assertions."
+    },
+    {
+      "id": "raw-locator",
+      "re": "page\\.locator\\(|\\$\\(|xpath=",
+      "why": "raw locator in a spec. Locators live in <slice>.ui.ts with role/label/test-id queries."
+    },
+    {
+      "id": "raw-http",
+      "re": "\\bfetch\\(|\\brequest\\.(get|post|put|patch|delete)\\(|newContext\\(",
+      "why": "raw HTTP in a spec. Go through the slice client (<slice>.client.ts)."
+    },
+    {
+      "id": "any",
+      "re": ":\\s*any\\b|\\bas any\\b",
+      "why": "'any' type. Use the Zod schema type."
+    },
+    {
+      "id": "deep-import",
+      "re": "from\\s+[\"']\\.\\./[a-z0-9-]+/",
+      "why": "deep import into another slice. Import from its barrel ('../<slice>')."
+    },
+    {
+      "id": "weak-assert",
+      "re": "expect\\([^)]*\\)\\.(toBeTruthy|toBeDefined)\\(\\)|expect\\(true\\)",
+      "why": "weak assertion. Assert the exact expected value from the AC."
+    },
+    {
+      "id": "hard-data",
+      "re": "\\b[A-Za-z]*(?:Id|ID|_id|\\bid)\\b\\W{1,4}\\d{3,}",
+      "why": "hard-coded id from a shared environment. Create the data in the test (builder or API) and use what it returns."
+    }
   ],
   "helperInSpec": [
     "^(export\\s+)?(async\\s+)?function\\s+\\w+",
@@ -34,8 +84,28 @@
   ],
   "exportName": "^export\\s+(?:async\\s+)?(?:function|const|class)\\s+(\\w+)",
   "assertion": "\\bexpect(\\.soft)?\\(|toHaveLength|toBe\\(|toEqual\\(|toMatchObject\\(",
-  "traceCommand": ["node", "scripts/trace.mjs"],
-  "testCommand": ["node", "node_modules/@playwright/test/cli.js", "test", "{specs}", "--reporter=line", "--repeat-each", "{repeat}"],
+  "traceCommand": [
+    "node",
+    "scripts/trace.mjs"
+  ],
+  "testCommand": [
+    "node",
+    "node_modules/@playwright/test/cli.js",
+    "test",
+    "{specs}",
+    "--reporter=line",
+    "--repeat-each",
+    "{repeat}"
+  ],
   "repeatFlag": "--repeat-each",
-  "resultRegex": { "passed": "(\\d+) passed", "failed": "(\\d+) failed", "skipped": "(\\d+) skipped", "flaky": "(\\d+) flaky" }
+  "resultRegex": {
+    "passed": "(\\d+) passed",
+    "failed": "(\\d+) failed",
+    "skipped": "(\\d+) skipped",
+    "flaky": "(\\d+) flaky"
+  },
+  "statusOnly": {
+    "status": "\\.status\\(\\)\\)\\.toBe\\(\\s*2\\d\\d",
+    "body": "\\.json\\(\\)|toMatchObject|toEqual\\(\\s*\\{|[Ss]chema|\\.parse\\("
+  }
 }

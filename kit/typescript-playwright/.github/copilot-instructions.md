@@ -17,7 +17,7 @@ Read `AGENTS.md` and `docs/GUIDELINES.md` first; they are the source of truth. T
 6. Never edit or delete existing assertions without asking the human.
 
 ## Done means proof, not a claim
-Finish only after `node scripts/kit/framework-check.mjs --run` is clean on the current files. End with a table:
+Finish only after `node scripts/kit/framework-check.mjs --run --repeat 3` is clean on the current files. End with a table:
 `AC | test title | file | fresh-run result` and a short "Not checked" list. The same check runs in CI.
 
 ## Context and cost
@@ -27,5 +27,5 @@ Finish only after `node scripts/kit/framework-check.mjs --run` is clean on the c
 
 ## Commands
 - One spec: `npx playwright test features/<slice>/<slice>.api.spec.ts -g "<title>"`
-- Kit check: `node scripts/kit/framework-check.mjs --run`
+- Kit check: `node scripts/kit/framework-check.mjs --run --repeat 3`
 - Full local gate: `npm run verify` (types, lint, traceability, secrets, app, tests). App: `node docker/up.mjs`.

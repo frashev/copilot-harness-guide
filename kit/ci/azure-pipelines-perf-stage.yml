@@ -1,0 +1,17 @@
+# Performance stage (JMeter). Runs on a schedule or by hand, NOT on every PR: load tests need a stable environment.
+# Each perf/*.jmx proves one performance AC; the AC's numbers are the limits below (one step per plan).
+# Needs a JMeter install on the agent (for example the team's tool cache) and the target environment URL.
+stages:
+  - stage: Performance
+    condition: or(eq(variables['Build.Reason'], 'Schedule'), eq(variables['Build.Reason'], 'Manual'))
+    jobs:
+      - job: jmeter
+        steps:
+          - checkout: self
+          - script: jmeter -n -t perf/refund-load.jmx -Jbase_url=$(PERF_BASE_URL) -l $(Build.ArtifactStagingDirectory)/refund-load.jtl -j $(Build.ArtifactStagingDirectory)/jmeter.log
+            displayName: JMeter refund-load (AC-PAY-7-4)
+          - script: node scripts/kit/check-jtl.mjs --jtl $(Build.ArtifactStagingDirectory)/refund-load.jtl --p95 800 --max-error-pct 1
+            displayName: Check AC-PAY-7-4 (p95 <= 800 ms, errors <= 1%)
+          - publish: $(Build.ArtifactStagingDirectory)
+            artifact: perf-results
+            condition: always()
