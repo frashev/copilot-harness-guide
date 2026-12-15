@@ -48,4 +48,5 @@ Hooks only guard the agent session. The CI step is what makes it binding.
 - `resultRegex` must read the summary line and must NOT count "expected failures" (known defects) as failures. A wrong regex made the gate block the correct known-defect answer 15 times.
 - Vague AC ("quickly", "soon"): plain Copilot and the kit both invented a test for it. The skill now marks it `question` in STATE.md, and the check rejects a test tagged with such an AC.
 - Exact global counts (unread count, list length) are flaky under parallel runs; the check's 3x repeat finds this.
+- The loop re-checks with 3 repeats: one green run is not proof (a loop run said "done" with a flaky count test that failed 3 of 30 on repeat).
 - Copilot CLI sometimes hangs in its `run_dynamic_workflow` tool (1 of 11 runs). Use `--max-ai-credits` and a time limit on unattended runs.

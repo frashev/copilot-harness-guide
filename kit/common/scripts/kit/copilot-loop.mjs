@@ -47,7 +47,7 @@ function copilot(step, promptText, extra = []) {
 }
 
 function check() {
-  const r = spawnSync(process.execPath, ["scripts/kit/framework-check.mjs", "--run", "--json"], { encoding: "utf8", maxBuffer: 64 << 20 });
+  const r = spawnSync(process.execPath, ["scripts/kit/framework-check.mjs", "--run", "--repeat", "3", "--json"], { encoding: "utf8", maxBuffer: 64 << 20 });
   try { return JSON.parse(r.stdout).findings.map((f) => `[${f.rule}] ${f.file}: ${f.msg}`); }
   catch { return [`[check-error] framework-check did not return JSON: ${(r.stderr || r.stdout || "").slice(-300)}`]; }
 }

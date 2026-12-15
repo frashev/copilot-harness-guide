@@ -20,6 +20,7 @@ Findings on the clean branch: ____ (expected 0)
 | B2-kit | yes | | | | | | | | | |
 | C1-part1 | yes | | | | | | | | | |
 | C2-continue | yes | | | | | | | | | |
+| L1-loop | yes | | | | | | | | | |
 | D1-opencode (optional) | yes | | | | | | | | - | - |
 
 Your own review (1 = bad, 5 = would merge as is):

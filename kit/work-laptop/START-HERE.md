@@ -84,6 +84,18 @@ Your repo is never changed: each run works on a fresh clone in `runs\<label>-<ti
 Copy the numbers into `RESULTS.md`. Then open each `diff.patch` and score it yourself (second table in `RESULTS.md`).
 This is the most important result: **would you merge it?**
 
+## Step 4b — The wrapper loop (write, then review chat, then fix chats)
+In the `work` folder of run B1 (the kit is installed there), reset it to the start and run the loop:
+```
+cd runs\B1-kit-<time>\work
+git reset --hard kit-base
+git clean -fd
+node scripts\kit\copilot-loop.mjs --story stories\QA-123-short-title.md --model <model name> --review-model <a different model>
+```
+**Expected:** it prints `kit loop: done` or `kit loop: not done` with the open findings. `.work\loop\` holds each chat's prompt and answer, and `result.json` holds the credits.
+In the lab, the loop cost 1.6 to 8 credits. On the hard Playwright story, its review chat found a flaky test that one run alone missed.
+Write it in `RESULTS.md` as run L1.
+
 ## Step 5 — Do hooks run in the GitHub Copilot app?
 1. Open the `work` folder of run B1 in the GitHub Copilot app (if your company allows the app).
 2. Ask: `Edit the story file in stories/ and add one line.`
