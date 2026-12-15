@@ -71,7 +71,8 @@ $R = "C:\src\my-tests"; $S = "C:\work\stories\QA-123-short-title.md"; $M = "<mod
 .\tools\run-once.ps1 -Repo $R -Story $S -Stack $K -Model $M -Label C1-part1 -WithKit -Mode part1
 .\tools\run-once.ps1 -Repo $R -Story $S -Stack $K -Model $M -Label C2-continue -WithKit -Mode continue -Reuse <work folder printed by C1>
 ```
-First, try it once with `-DryRun` added. That makes no Copilot call and only checks the paths.
+First, try it once with `-DryRun` added. That makes no Copilot call and only checks the paths. In a dry run, a `trace` finding is normal (the story's ACs have no tests yet).
+If PowerShell says that running scripts is disabled, ask your IT team. Do not change the policy yourself.
 Your repo is never changed: each run works on a fresh clone in `runs\<label>-<time>\work`.
 **Expected:**
 - Every run prints a result and writes `result.json`.
