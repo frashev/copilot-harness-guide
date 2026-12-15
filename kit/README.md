@@ -2,7 +2,7 @@
 
 Goal: GitHub Copilot (CLI, VS Code, JetBrains) writes tests that fit an existing framework, reuse its steps, and prove "done" with a check the agent cannot change.
 
-Status: **draft, not yet lab-tested on Filip's framework.** TypeScript part is aligned with `ado-playwright` (feature slices, `@AC-` tags, `scripts/trace.mjs`). The Java part is a template: adapt the paths in `java/kit.config.json`.
+Status: **draft, not yet lab-tested on Filip's framework.** TypeScript part is aligned with `ado-playwright` (feature slices, `@AC-` tags, `scripts/trace.mjs`). The Java part was checked on 15.12 on a small JUnit 5 + REST-assured project against the refund lab API (5 tests pass; skip, sleep, raw HTTP, print, helper, missing or removed AC tag, changed assertion and failing or erroring tests are all caught). Not yet checked with Cucumber runs or with Copilot writing the Java tests. Adapt the paths in `java/kit.config.json` to your framework.
 
 ## The 3 approved examples (frozen; only Filip changes them)
 1. **Reuse, not copy.** A new test calls existing steps, clients or fixtures. A new step only if none fits, only in the steps place. Reject: a passing test with a helper copied into the spec. -> rules `helper-in-spec`, `duplicate`, `location`.

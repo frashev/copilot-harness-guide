@@ -178,3 +178,84 @@ test("old accepted code does not block new work; only new lines are judged", () 
   assert.deepEqual(rules(check(d)), []);
   assert.ok(rules(check(d, "--all")).includes("raw-locator"));
 });
+
+// ---------- Java template (JUnit 5 + REST-assured, Cucumber) ----------
+const JTEST = `package lab.tests;
+
+class RefundTest {
+    @Tag("AC-LAB-42-1")
+    @Test
+    void validRefundIsAccepted() {
+        assertThat(client.refund(payment, key, 5000).statusCode()).isEqualTo(202);
+    }
+}
+`;
+const FAKE_MVN = `const r = require("fs").existsSync(".fake-result") ? require("fs").readFileSync(".fake-result","utf8") : "ok"; console.log(r); process.exit(/FAIL/.test(r) ? 1 : 0);`;
+function javaRepo() {
+  const d = mkdtempSync(path.join(tmpdir(), "kitj-"));
+  const w = (f, s) => { mkdirSync(path.dirname(path.join(d, f)), { recursive: true }); writeFileSync(path.join(d, f), s); };
+  cpSync(path.join(kit, "common"), d, { recursive: true });
+  cpSync(path.join(kit, "java"), d, { recursive: true });
+  const cfg = JSON.parse(readFileSync(path.join(d, "kit.config.json"), "utf8"));
+  cfg.testCommand = ["node", "fake-mvn.cjs", "-Dtest={specs,}"];
+  w("kit.config.json", JSON.stringify(cfg, null, 2));
+  w("fake-mvn.cjs", FAKE_MVN);
+  w(".gitignore", ".work/\n.fake-result\n");
+  w("src/test/java/lab/tests/RefundTest.java", JTEST);
+  for (const a of [["init", "-q"], ["config", "user.email", "t@t"], ["config", "user.name", "t"], ["add", "-A"], ["commit", "-qm", "base"]]) run(d, "git", a);
+  return { d, w };
+}
+
+test("Java: @Tag above @Test and Gherkin tags above Scenario count as AC tags", () => {
+  const { d, w } = javaRepo();
+  w("src/test/java/lab/tests/RefundTest.java", JTEST.replace(/}\n$/, `
+    @Test
+    void untaggedTestIsRejected() {
+        assertThat(1).isEqualTo(1);
+    }
+
+    @Tag("AC-LAB-42-3")
+    @Test
+    void conflictIsRejected() {
+        assertThat(409).isEqualTo(409);
+    }
+}
+`));
+  w("src/test/resources/features/refund.feature", "Feature: Refunds\n\n  @AC-LAB-42-2 @api\n  Scenario: repeat returns the same id\n    Given a paid order\n\n  Scenario: untagged\n    Given a paid order\n");
+  const r = check(d);
+  assert.deepEqual(r.findings.map((f) => `${f.rule} ${f.file}`).sort(), [
+    "ac-tag src/test/java/lab/tests/RefundTest.java:10",
+    "ac-tag src/test/resources/features/refund.feature:7",
+  ]);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("Java: Maven summary (last line) is read, errors count as failures", () => {
+  const { d, w } = javaRepo();
+  w("src/test/java/lab/tests/RefundTest.java", JTEST.replace(/}\n$/, `
+    @Tag("AC-LAB-42-5")
+    @Test
+    void zeroAmountIsRejected() {
+        assertThat(400).isEqualTo(400);
+    }
+}
+`));
+  w(".fake-result", "Tests run: 1, Failures: 0, Errors: 0, Skipped: 0 -- in A\nTests run: 2, Failures: 0, Errors: 0, Skipped: 0 -- in B\nResults:\nTests run: 3, Failures: 0, Errors: 0, Skipped: 0\nBUILD SUCCESS");
+  let r = check(d, "--run");
+  assert.equal(r.code, 0, JSON.stringify(r.findings));
+  assert.equal(r.run.passed, 3);
+  w(".fake-result", "Tests run: 2, Failures: 0, Errors: 1, Skipped: 0\nBUILD FAILURE");
+  r = check(d, "--run");
+  assert.equal(r.run.failed, 1);
+  assert.deepEqual(rules(r), ["fresh-run"]);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("removing an AC tag from an existing test is rejected", () => {
+  const { d, w } = javaRepo();
+  w("src/test/java/lab/tests/RefundTest.java", JTEST.replace('    @Tag("AC-LAB-42-1")\n', "    @Disabled\n"));
+  const r = check(d);
+  assert.ok(rules(r).includes("ac-tag-removed"), JSON.stringify(r.findings));
+  assert.ok(rules(r).includes("skip"));
+  rmSync(d, { recursive: true, force: true });
+});

@@ -12,8 +12,9 @@
     "^src/test/resources/features/.+\\.feature$"
   ],
   "protected": ["stories/", "scripts/kit/", ".github/hooks/", "kit.config.json", "pom.xml", "build.gradle", "azure-pipelines.yml"],
-  "testStart": "(@Test\\b|^\\s*Scenario( Outline)?:)",
+  "testStart": "(@Test\\b|^[ \\t]*Scenario( Outline)?:)",
   "tagWindow": 300,
+  "tagLinesAbove": "^\\s*@",
   "acTag": "AC-[A-Z]+-\\d+-\\d+",
   "typeTag": null,
   "fileTagBlock": "^\\s*@AC-[A-Z]+-\\d+-\\d+.*\\n\\s*Feature:",
@@ -30,8 +31,8 @@
   "exportName": "^\\s*public\\s+(?:static\\s+)?[\\w<>\\[\\], ]+\\s+(\\w+)\\s*\\(",
   "assertion": "assert\\w*\\(|assertThat\\(|\\bThen\\b",
   "traceCommand": null,
-  "testCommand": ["mvn", "-q", "test", "-Dsurefire.rerunFailingTestsCount=0", "-Dtest={specs,}"],
+  "testCommand": ["mvn", "-B", "test", "-Dsurefire.rerunFailingTestsCount=0", "-Dtest={specs,}"],
   "testTarget": { "from": "^.*/(\\w+)\\.java$", "to": "$1" },
   "repeatFlag": null,
-  "resultRegex": { "passed": "Tests run: (\\d+)", "failed": "Failures: (\\d+)", "skipped": "Skipped: (\\d+)" }
+  "resultRegex": { "passed": "Tests run: (\\d+)", "failed": "Failures: (\\d+)", "skipped": "Skipped: (\\d+)", "errors": "Errors: (\\d+)" }
 }

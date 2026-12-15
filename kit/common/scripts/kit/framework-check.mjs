@@ -86,10 +86,25 @@ for (const f of specs) {
   }
   // every test carries an AC tag (and a type tag if configured)
   const starts = [...text.matchAll(new RegExp(cfg.testStart, "gm"))].map((m) => m.index);
+  // Tags written on the lines just above a test (Java @Tag, Gherkin @AC-...) belong to that test,
+  // so each test's text starts at its own tag lines and stops where the next test's tag lines start.
+  const froms = starts.map((s, i) => {
+    let from = s;
+    if (!cfg.tagLinesAbove) return from;
+    const above = rx(cfg.tagLinesAbove), prev = starts[i - 1] ?? -1;
+    for (;;) {
+      const end = text.lastIndexOf("\n", from - 1);
+      if (end <= prev) break;
+      const begin = text.lastIndexOf("\n", end - 1) + 1;
+      if (begin <= prev || !above.test(text.slice(begin, end))) break;
+      from = begin;
+    }
+    return from;
+  });
   const fileLevelTag = cfg.fileTagBlock && new RegExp(cfg.fileTagBlock).test(text);
   starts.forEach((s, i) => {
     if (!isNew(s)) return;
-    const head = text.slice(s, Math.min(starts[i + 1] ?? text.length, s + (cfg.tagWindow ?? 400)));
+    const head = text.slice(froms[i], Math.min(froms[i + 1] ?? text.length, s + (cfg.tagWindow ?? 400)));
     if (!fileLevelTag && !rx(cfg.acTag).test(head)) add(`${f}:${ln(s)}`, "ac-tag", "test has no acceptance-criterion tag. Tag it with the AC it proves.");
     if (cfg.typeTag && !fileLevelTag && !rx(cfg.typeTag).test(head)) add(`${f}:${ln(s)}`, "type-tag", `test has no type tag (${cfg.typeTag}).`);
     if (cfg.knownDefectStart && rx(cfg.knownDefectStart).test(head.slice(0, 40))) {
@@ -106,10 +121,19 @@ if (!flag("--all")) {
   if (tracked.length) {
     const diff = git("diff", "-U0", base, "--", ...tracked);
     let file = "";
-    const removed = {};
+    const removed = {}, tagsGone = {}, tagsAdded = {};
+    const acAll = new RegExp(cfg.acTag, "g");
     for (const l of diff.split(/\r?\n/)) {
       const m = l.match(/^\+\+\+ b\/(.*)$/); if (m) { file = m[1]; continue; }
-      if (l.startsWith("-") && !l.startsWith("---") && rx(cfg.assertion).test(l)) removed[file] = (removed[file] ?? 0) + 1;
+      if (l.startsWith("+") && !l.startsWith("+++")) for (const t of l.match(acAll) ?? []) (tagsAdded[file] ??= new Set()).add(t);
+      if (!l.startsWith("-") || l.startsWith("---")) continue;
+      if (rx(cfg.assertion).test(l)) removed[file] = (removed[file] ?? 0) + 1;
+      for (const t of l.match(acAll) ?? []) (tagsGone[file] ??= new Set()).add(t);
+    }
+    // an AC tag removed from an existing test hides the AC from the trace: the human decides
+    for (const [f, set] of Object.entries(tagsGone)) {
+      const gone = [...set].filter((t) => !tagsAdded[f]?.has(t));
+      if (gone.length) add(f, "ac-tag-removed", `AC tag(s) removed from existing tests: ${gone.join(", ")}. Ask first.`);
     }
     for (const [f, n] of Object.entries(removed))
       if (!process.env.KIT_ALLOW_ASSERT_CHANGES)
@@ -164,8 +188,9 @@ if ((flag("--run") || flag("--repeat")) && specs.length) {
     .filter((a, i, arr) => !(repeat === 1 && cfg.repeatFlag && (a === cfg.repeatFlag || arr[i - 1] === cfg.repeatFlag)));
   const r = sh(cmd[0], cmd.slice(1), { shell: cmd[0] !== "node" });
   const out = (r.stdout ?? "") + (r.stderr ?? "");
-  const num = (re) => Number((out.match(re) ?? [])[1] ?? 0);
-  run = { passed: num(rx(cfg.resultRegex.passed)), failed: num(rx(cfg.resultRegex.failed)), skipped: num(rx(cfg.resultRegex.skipped)), flaky: num(rx(cfg.resultRegex.flaky ?? "$^")), exit: r.status, specs: files };
+  // The LAST match is the summary (Maven prints one line per class, then the total).
+  const num = (re) => Number([...out.matchAll(new RegExp(re.source, "g"))].pop()?.[1] ?? 0);
+  run = { passed: num(rx(cfg.resultRegex.passed)), failed: num(rx(cfg.resultRegex.failed)) + num(rx(cfg.resultRegex.errors ?? "$^")), skipped: num(rx(cfg.resultRegex.skipped)), flaky: num(rx(cfg.resultRegex.flaky ?? "$^")), exit: r.status, specs: files };
   if (run.exit !== 0 || run.failed || run.passed === 0 || run.skipped || run.flaky)
     add("run", "fresh-run", `fresh run: passed=${run.passed} failed=${run.failed} skipped=${run.skipped} flaky=${run.flaky} exit=${run.exit}. ${out.trim().split("\n").slice(-6).join(" / ")}`);
 }
