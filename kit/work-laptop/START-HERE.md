@@ -100,6 +100,15 @@ In a branch of your real repo (with your team's normal review):
 
 ---
 
+## Optional step 7 — OpenCode as a second harness (Copilot stays the only provider)
+Only if your company allows OpenCode. GitHub supports Copilot sign-in in OpenCode for paid plans. It did NOT work on a Copilot Free account in the lab (no models were listed).
+1. Install the approved OpenCode build. Copy `kit\opencode\opencode.json` to the repo root of the throw-away clone, next to the kit.
+   It allows only the `github-copilot` provider, switches off OpenCode's own free models and sharing, and blocks `git push`.
+2. Run `opencode auth login`, choose GitHub Copilot and your work GitHub, and finish the device sign-in in your browser.
+3. Run `opencode models github-copilot`. **Expected:** the same Enterprise models as in step 1. If you see models from any other provider, stop.
+4. Run one story: `opencode run -m github-copilot/<model> "Automate the acceptance tests for the story in stories/<file> inside this test framework. When you finish, run node scripts/kit/framework-check.mjs --run and report."`
+   OpenCode does not run the Copilot hooks, so check the result yourself with `node scripts/kit/framework-check.mjs --run`. Write the numbers in `RESULTS.md` as run D1.
+
 ## When to stop and ask
 - Step 2 fails.
 - A policy blocks the CLI, hooks or the app.

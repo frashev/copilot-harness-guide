@@ -20,6 +20,7 @@ Findings on the clean branch: ____ (expected 0)
 | B2-kit | yes | | | | | | | | | |
 | C1-part1 | yes | | | | | | | | | |
 | C2-continue | yes | | | | | | | | | |
+| D1-opencode (optional) | yes | | | | | | | | - | - |
 
 Your own review (1 = bad, 5 = would merge as is):
 | Run | Reuses existing steps/clients? 1–5 | Asserts the exact AC values? 1–5 | Listed the open question instead of guessing? yes/no | Would you merge it? yes/no |
