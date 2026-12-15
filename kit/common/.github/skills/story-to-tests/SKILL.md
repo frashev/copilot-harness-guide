@@ -22,7 +22,7 @@ If `.work/STATE.md` already exists for this story, use the `continue-story` skil
 5. **Product disagrees with the AC?** Keep the expected value. Mark the test as a known defect (see the instructions file), draft the defect in `.work/defects/<ID>.md` from `templates/defect.md`, and tell the human. Never skip or relax.
 6. **After each AC:** update its row in STATE.md (test title, file, result), and set `Next:`.
 7. **Context budget.** After 3 ACs, or when the chat feels long (use `/context` in the CLI), save STATE.md and tell the human: "Start a new chat with: continue <STORY-ID>".
-8. **Proof before done.** Run `node scripts/kit/framework-check.mjs --run`. Fix the cause of every finding (never the check). Final answer:
+8. **Proof before done.** Run `node scripts/kit/framework-check.mjs --run --repeat 3`. Fix the cause of every finding (never the check). Final answer:
    - table `AC | test title | file | fresh-run result`;
    - the check's first line (commit, counts);
    - "Not checked:" (for example: other browsers, data volume, flakiness beyond one run).

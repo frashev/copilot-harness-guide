@@ -18,7 +18,7 @@ Read `AGENTS.md` / `README.md` and the framework guidelines first. Before use, t
 7. Expected results are frozen. A product defect gets the team's known-defect tag (for example `@KnownDefect("DEF-123")` or `@known-defect` + id), never `@Disabled`/`@Ignore`.
 
 ## Done means proof
-Finish only after `node scripts/kit/framework-check.mjs --run` is clean (it runs the changed test classes with Maven). End with `AC | test | file | fresh-run result` and a "Not checked" list.
+Finish only after `node scripts/kit/framework-check.mjs --run --repeat 3` is clean (it runs the changed test classes with Maven). End with `AC | test | file | fresh-run result` and a "Not checked" list.
 
 ## Context and cost
 Same as the TypeScript kit: read narrowly, keep `.work/STATE.md` for stories with more than 2 ACs, start a new chat with "continue <STORY-ID>".

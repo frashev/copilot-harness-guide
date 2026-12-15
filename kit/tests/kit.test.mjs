@@ -529,3 +529,16 @@ test("A. Cypress: changing an expected value in an existing Then step is rejecte
   assert.ok(rules(check(d)).includes("assertion-changed"), JSON.stringify(check(d).findings));
   rmSync(d, { recursive: true, force: true });
 });
+
+test("stop hook repeats the fresh run (default 3x), so a test that fails only on repeat cannot finish (Pro round: 2 kit runs ended flaky)", () => {
+  const { d, w } = repo();
+  // fake Playwright: clean once, but a repeated run shows the shared-counter race
+  w("node_modules/@playwright/test/cli.js", `const a = process.argv; const n = Number(a[a.indexOf("--repeat-each") + 1] || 1); console.log(n > 1 ? (2 * n - 1) + " passed, 1 failed" : "2 passed (1.0s)"); process.exit(n > 1 ? 1 : 0);`);
+  w("features/booking/booking.api.spec.ts", SPEC + "\n");
+  const r = run(d, "node", ["scripts/kit/quality-gate.mjs", "stop"], "{}");
+  assert.equal(JSON.parse(r.stdout || "{}").decision, "block", r.stdout + r.stderr);
+  const cfg = JSON.parse(readFileSync(path.join(d, "kit.config.json"), "utf8")); cfg.gateRepeat = 1;
+  w("kit.config.json", JSON.stringify(cfg)); run(d, "git", ["commit", "-qam", "cfg"]);
+  assert.equal(run(d, "node", ["scripts/kit/quality-gate.mjs", "stop"], "{}").stdout.trim(), "");
+  rmSync(d, { recursive: true, force: true });
+});

@@ -20,7 +20,7 @@ Read `AGENTS.md` / `README.md` and the framework guidelines first. Before use, t
 6. Expected results are frozen. Product disagrees? Tag the scenario `@known-defect` and put `# known-defect: DEF-123 <one line>` as the first line under `Scenario:`. Never `@skip`, `@wip`, `@only`.
 
 ## Done means proof
-Finish only after `node scripts/kit/framework-check.mjs --run` is clean (it runs the changed features with `cypress run`). End with `AC | scenario | file | fresh-run result` and a "Not checked" list.
+Finish only after `node scripts/kit/framework-check.mjs --run --repeat 3` is clean (it runs the changed features with `cypress run`). End with `AC | scenario | file | fresh-run result` and a "Not checked" list.
 
 ## Context and cost
 Read narrowly. Keep `.work/STATE.md` for stories with more than 2 ACs (skill `story-to-tests`); start a new chat with "continue <STORY-ID>".
