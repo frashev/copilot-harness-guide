@@ -307,3 +307,34 @@ test("a test tagged with an AC marked 'question' in STATE.md is rejected", () =>
   assert.equal(r.findings.filter((f) => f.rule === "vague-ac-tested").length, 1);
   rmSync(d, { recursive: true, force: true });
 });
+
+// run-once.mjs = the Node twin of run-once.ps1, for laptops where PowerShell scripts are blocked.
+const FAKE_COPILOT_RUN = `const fs = require("fs"); const a = process.argv;
+fs.writeFileSync(a[a.indexOf("--usage-output-file") + 1], JSON.stringify({ currentModel: "m1", totalNanoAiu: 2500000000, modelMetrics: { m1: { requests: { count: 3 } } } }));
+fs.writeFileSync("copilot-was-here.txt", a[a.indexOf("-p") + 1]);`;
+
+test("run-once.mjs: clones, installs the kit, runs Copilot once and judges with the same check", () => {
+  const { d, w } = repo();
+  const out = mkdtempSync(path.join(tmpdir(), "runs-"));
+  w("../fake-copilot-run.cjs", FAKE_COPILOT_RUN);
+  w("../BOOK-2-overlap.md", "AC-BOOK-2-4 overlap rejected\n");
+  const script = path.join(kit, "work-laptop", "tools", "run-once.mjs");
+  const base = ["--repo", d, "--story", path.join(d, "..", "BOOK-2-overlap.md"), "--stack", "typescript-playwright", "--out", out];
+  const r = run(d, "node", [script, ...base, "--label", "B1-kit", "--with-kit", "--copilot-js", path.join(d, "..", "fake-copilot-run.cjs")]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const res = JSON.parse(r.stdout.slice(r.stdout.indexOf("{")));
+  assert.equal(res.label, "B1-kit"); assert.equal(res.withKit, true);
+  assert.equal(res.credits, 2.5); assert.equal(res.requests, 3); assert.equal(res.model, "m1");
+  assert.equal(typeof res.findings, "number");
+  const work = res.work;
+  assert.match(readFileSync(path.join(work, "copilot-was-here.txt"), "utf8"), /stories\/BOOK-2-overlap\.md/);
+  assert.ok(readFileSync(path.join(work, ".github", "hooks", "quality-gate.json"), "utf8"));
+  assert.ok(readFileSync(path.join(path.dirname(work), "result.json"), "utf8"));
+  assert.equal(run(d, "git", ["status", "--short"]).stdout.trim(), ""); // the user's repo is never changed
+  const dry = run(d, "node", [script, ...base, "--label", "A1-plain", "--dry-run"]);
+  assert.equal(dry.status, 0, dry.stdout + dry.stderr);
+  assert.match(dry.stdout, /DRY RUN/);
+  const bad = run(d, "node", [script, ...base.slice(0, 2), "--story", "x.md", "--stack", "typescript-playwright", "--label", "A", "--out", out]);
+  assert.notEqual(bad.status, 0);
+  rmSync(d, { recursive: true, force: true }); rmSync(out, { recursive: true, force: true });
+});
