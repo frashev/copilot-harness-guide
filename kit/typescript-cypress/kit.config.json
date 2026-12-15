@@ -37,7 +37,7 @@
     "^(export\\s+)?class\\s+\\w+"
   ],
   "exportName": "^export\\s+(?:async\\s+)?(?:function|const|class)\\s+(\\w+)",
-  "assertion": "\\.should\\(|expect\\(|^\\s*Then\\b|^\\s*And\\b",
+  "assertion": "\\.should\\(|expect\\(|^[-+]?\\s*Then\\b",
   "statusOnly": { "status": "its\\([\"']status[\"']\\)|\\.status\\b", "body": "its\\([\"']body|\\.body\\b|schema|toMatchObject|deep\\.equal" },
   "traceCommand": null,
   "testCommand": ["node", "node_modules/cypress/bin/cypress", "run", "--spec", "{specs,}"],

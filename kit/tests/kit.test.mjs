@@ -522,3 +522,10 @@ test("F. Non-functional: a UI or login story needs NFR question rows (accessibil
   assert.deepEqual(r.findings, []);
   rmSync(d, { recursive: true, force: true });
 });
+
+test("A. Cypress: changing an expected value in an existing Then step is rejected (found in the real Cypress lab)", () => {
+  const { d, w } = cyRepo();
+  w("cypress/e2e/refunds/partial-refund.feature", FEATURE.replace("refunded 40 EUR", "refunded 41 EUR"));
+  assert.ok(rules(check(d)).includes("assertion-changed"), JSON.stringify(check(d).findings));
+  rmSync(d, { recursive: true, force: true });
+});
