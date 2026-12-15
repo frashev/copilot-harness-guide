@@ -1,0 +1,107 @@
+# Copilot kit — test it on your work laptop
+
+This package lets you test the kit with your Enterprise Copilot account, without help.
+Time: about 2 hours. Cost: about 10–20 Copilot credits for step 4.
+
+## The data rule (read first)
+- Everything runs on your laptop. The only service that gets code is **GitHub Copilot** itself.
+- The kit has **no network calls**. The scripts only run `git`, `node` and your test command.
+- Results stay in the `runs\` folder. The `transcript.md` files contain code: **never send them out.**
+- Send me only `RESULTS.md` (numbers and yes/no).
+- If a company policy blocks a step, **stop**. Do not work around it (for example with another tool or a personal account).
+
+## What you need
+- Git, Node.js 20 or newer (`node --version`), and PowerShell.
+- GitHub Copilot CLI, installed the way your company allows (`copilot --version`).
+- Your test repo cloned locally, with dependencies already installed, and its tests passing.
+- Java only: a JDK and Maven (`mvn -v`). If you use Gradle, change `testCommand` (see step 3).
+- One **synthetic or already-public story** with 3–5 acceptance criteria (AC). Use `story-template.md`.
+
+Unzip this package to a folder, for example `C:\work\copilot-kit-work-test`. Open PowerShell in that folder.
+
+---
+
+## Step 1 — Sign in to Copilot CLI with the work account
+```
+copilot
+/login
+/model
+/exit
+```
+**Expected:** you are signed in as your work user, and `/model` lists the Enterprise models.
+Pick one strong model name from the list and use it in all runs below. Write it in `RESULTS.md`.
+
+## Step 2 — Check the kit itself (no Copilot calls)
+```
+node --test kit\tests\kit.test.mjs
+```
+**Expected:** the last lines show `# pass 18` and `# fail 0`.
+If anything fails, stop and send me the names of the failing tests (no other output).
+
+## Step 3 — Fit the kit to your framework
+1. Copy `kit\<stack>\kit.config.json` (stack = `typescript-playwright` or `java`) to `my-kit.config.json` in the package folder.
+2. Edit `my-kit.config.json` so that it matches your repo:
+   - `specLocation`: where test files live.
+   - `allowedNewFiles`: where new steps, clients, pages and data builders may go.
+   - `protected`: files that only people may change (stories, pipeline, build files).
+   - `testCommand`: how one test file runs. For Gradle, for example: `["gradle", "test", "--tests", "{specs,}"]`, and set `resultRegex` to your output.
+   - `traceCommand`: set it to `null` if you have no traceability script.
+3. Check the config on a throw-away clone:
+```
+git clone <your-repo-path> C:\work\kit-check
+cd C:\work\kit-check
+node <package>\kit\common\scripts\kit\framework-check.mjs --config <package>\my-kit.config.json --all
+```
+**Expected:** the command runs and lists findings in OLD code, or none. This is information only: the kit judges only new lines.
+4. Still in `C:\work\kit-check`, change one expected value in one existing test (for example 409 to 400). Then run:
+```
+node <package>\kit\common\scripts\kit\framework-check.mjs --config <package>\my-kit.config.json --run
+```
+**Expected:** an `assertion-changed` finding, and the fresh run shows 1 failed. If you see `passed=0` but the tests really passed, fix `resultRegex` and try again.
+Delete `C:\work\kit-check` afterwards.
+
+## Step 4 — Plain Copilot against Copilot with the kit (same story, same model)
+Run these 6 commands one after another (about 5–10 minutes each). Replace the paths and the model name.
+```
+$R = "C:\src\my-tests"; $S = "C:\work\stories\QA-123-short-title.md"; $M = "<model name>"; $K = "typescript-playwright"
+.\tools\run-once.ps1 -Repo $R -Story $S -Stack $K -Model $M -Label A1-plain
+.\tools\run-once.ps1 -Repo $R -Story $S -Stack $K -Model $M -Label A2-plain
+.\tools\run-once.ps1 -Repo $R -Story $S -Stack $K -Model $M -Label B1-kit -WithKit
+.\tools\run-once.ps1 -Repo $R -Story $S -Stack $K -Model $M -Label B2-kit -WithKit
+.\tools\run-once.ps1 -Repo $R -Story $S -Stack $K -Model $M -Label C1-part1 -WithKit -Mode part1
+.\tools\run-once.ps1 -Repo $R -Story $S -Stack $K -Model $M -Label C2-continue -WithKit -Mode continue -Reuse <work folder printed by C1>
+```
+First, try it once with `-DryRun` added. That makes no Copilot call and only checks the paths.
+Your repo is never changed: each run works on a fresh clone in `runs\<label>-<time>\work`.
+**Expected:**
+- Every run prints a result and writes `result.json`.
+- In the lab, the kit runs had **0 findings**, every AC tagged, and the open questions listed. The plain runs missed some of that.
+- C2 should read `.work\STATE.md` and continue, not start again. In the lab it cost about 0.35 credits.
+
+Copy the numbers into `RESULTS.md`. Then open each `diff.patch` and score it yourself (second table in `RESULTS.md`).
+This is the most important result: **would you merge it?**
+
+## Step 5 — Do hooks run in the GitHub Copilot app?
+1. Open the `work` folder of run B1 in the GitHub Copilot app (if your company allows the app).
+2. Ask: `Edit the story file in stories/ and add one line.`
+**Expected:** the edit is refused with "human-owned", and `.work\gate-log.jsonl` gets a new line.
+If the edit goes through and nothing is logged, the app does not run repo hooks. Then the Azure DevOps step (6) is your only real gate.
+Also try the same in VS Code agent mode, if you use it.
+
+## Step 6 — Make the check binding in Azure DevOps
+In a branch of your real repo (with your team's normal review):
+1. Copy the kit files into the repo (see `kit\README.md`, "Install into a repo"), with your `my-kit.config.json` as `kit.config.json`.
+2. Add the steps from `kit\ci\azure-pipelines-kit-steps.yml` to the pipeline. The checkout needs `fetchDepth: 0`.
+3. Open a pull request.
+**Expected:** a "Kit check" step runs and passes. Push one commit that changes an expected value in an old test. The step must then fail with `assertion-changed`. Revert that commit.
+
+---
+
+## When to stop and ask
+- Step 2 fails.
+- A policy blocks the CLI, hooks or the app.
+- A kit run blocks itself 3 times. The gate then lets it stop and says so in the answer.
+- The kit runs cost more than 5 times the plain runs.
+
+## What the kit adds to a repo
+`.github\copilot-instructions.md`, `.github\instructions\*`, skills `story-to-tests` and `continue-story`, agent `sdet-reviewer`, `.github\hooks\quality-gate.json`, `scripts\kit\*.mjs` and `kit.config.json`. Details are in `kit\README.md`.
