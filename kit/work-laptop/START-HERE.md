@@ -50,6 +50,7 @@ If anything fails, stop and send me the names of the failing tests (no other out
 ```
 git clone <your-repo-path> C:\work\kit-check
 cd C:\work\kit-check
+npm ci        (TypeScript only: the clone needs its own node_modules. Maven downloads by itself.)
 node <package>\kit\common\scripts\kit\framework-check.mjs --config <package>\my-kit.config.json --all
 ```
 **Expected:** the command runs and lists findings in OLD code, or none. This is information only: the kit judges only new lines.
