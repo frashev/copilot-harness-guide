@@ -338,3 +338,24 @@ test("run-once.mjs: clones, installs the kit, runs Copilot once and judges with 
   assert.notEqual(bad.status, 0);
   rmSync(d, { recursive: true, force: true }); rmSync(out, { recursive: true, force: true });
 });
+
+test("AC guard (built in, no trace script): every story AC needs a tagged test, a 'question' row, or 'later: <reason>'", () => {
+  const { d, w } = repo();
+  const cfg = JSON.parse(readFileSync(path.join(d, "kit.config.json"), "utf8")); cfg.traceCommand = null;
+  w("kit.config.json", JSON.stringify(cfg)); rmSync(path.join(d, "scripts", "trace.mjs"));
+  w("stories/BOOK-2.md", "AC-BOOK-2-4 overlap rejected\nAC-BOOK-2-5 told quickly\nAC-BOOK-2-6 audit log\n");
+  run(d, "git", ["add", "-A"]); run(d, "git", ["commit", "-qm", "story"]);
+  let r = check(d);
+  assert.deepEqual(r.findings.filter((f) => f.rule === "ac-coverage").map((f) => f.msg.match(/AC-BOOK-2-\d/)[0]), ["AC-BOOK-2-5", "AC-BOOK-2-6"]);
+  const st = (s6) => w(".work/STATE.md", `# STATE BOOK-2\n| AC | Example | Test | Status |\n|---|---|---|---|\n| AC-BOOK-2-4 | 409 | t | done |\n| AC-BOOK-2-5 | VAGUE. Proposed: 5 s | | question |\n| AC-BOOK-2-6 | audit row | | ${s6} |\n\nNext: none\n`);
+  st("later"); r = check(d);
+  assert.deepEqual(r.findings.filter((f) => f.rule === "ac-coverage").map((f) => f.msg.match(/AC-BOOK-2-\d/)[0]), ["AC-BOOK-2-6"]); // no reason = not allowed
+  st("later: needs audit DB access, low risk"); r = check(d);
+  assert.deepEqual(r.findings.filter((f) => f.rule === "ac-coverage"), []);
+  // Gherkin feature files count as tests too
+  w(".work/STATE.md", ""); rmSync(path.join(d, ".work", "STATE.md"));
+  w("features/booking/booking.feature", "Feature: b\n  @AC-BOOK-2-5 @AC-BOOK-2-6\n  Scenario: x\n    Given y\n");
+  r = check(d, "--all");
+  assert.deepEqual(r.findings.filter((f) => f.rule === "ac-coverage"), []);
+  rmSync(d, { recursive: true, force: true });
+});

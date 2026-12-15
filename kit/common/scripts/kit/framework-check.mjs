@@ -163,6 +163,26 @@ if (cfg.traceCommand) {
   const t = sh(cfg.traceCommand[0], cfg.traceCommand.slice(1));
   if (t.status !== 0) add("traceability", "trace", ((t.stdout ?? "") + (t.stderr ?? "")).trim().split("\n").slice(-2).join(" "));
 }
+// Built-in AC guard when the repo has no trace script: every AC id in the stories must be tagged in a test
+// (spec or .feature file), or wait in .work/STATE.md as "question" or "later: <reason>" / "manual: <reason>".
+if (!cfg.traceCommand && cfg.acGuard !== false && cfg.acTag) {
+  const storiesDir = cfg.storiesDir ?? "stories/";
+  const all = [...new Set(lines(git("ls-files")).concat(lines(git("ls-files", "--others", "--exclude-standard"))).map(norm))].filter((f) => existsSync(f));
+  const idRe = () => new RegExp(cfg.acTag.replace(/^@/, ""), "g");
+  const ids = (files) => new Set(files.flatMap((f) => readFileSync(f, "utf8").match(idRe()) ?? []));
+  const wanted = ids(all.filter((f) => f.startsWith(storiesDir) && /\.(md|txt|feature)$/i.test(f)));
+  const tested = ids(all.filter((f) => inScope(f) && !f.startsWith(storiesDir) && (isSpec(f) || f.endsWith(".feature"))));
+  const waiting = new Set();
+  if (existsSync(".work/STATE.md"))
+    for (const l of readFileSync(".work/STATE.md", "utf8").split(/\r?\n/)) {
+      const c = l.split("|").map((x) => x.trim());
+      if (!/^AC-/.test(c[1] ?? "")) continue;
+      if (/question|vague/i.test(c[4] ?? "") || /^(later|manual)\s*:\s*\S.{2,}/i.test(c[4] ?? "")) waiting.add(c[1]);
+    }
+  for (const id of [...wanted].sort())
+    if (!tested.has(id) && !waiting.has(id))
+      add("traceability", "ac-coverage", `${id} has no test tagged with it. Add one, or mark it in .work/STATE.md as "question" (vague) or "later: <reason>".`);
+}
 
 // ---------- rule: the handover file is small and has expected values ----------
 const state = ".work/STATE.md";
