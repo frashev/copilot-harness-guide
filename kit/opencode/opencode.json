@@ -1,0 +1,9 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "enabled_providers": ["github-copilot"],
+  "disabled_providers": ["opencode"],
+  "share": "disabled",
+  "autoupdate": false,
+  "instructions": [".github/copilot-instructions.md", ".github/instructions/*.instructions.md"],
+  "permission": { "bash": { "git push*": "deny", "*": "allow" }, "edit": "allow" }
+}

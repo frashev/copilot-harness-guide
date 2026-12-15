@@ -1,0 +1,52 @@
+# Copilot quality kit for test automation (Java + TypeScript)
+
+Goal: GitHub Copilot (CLI, VS Code, JetBrains) writes tests that fit an existing framework, reuse its steps, and prove "done" with a check the agent cannot change.
+
+Status: **draft, lab-tested on a copy of an ado-playwright framework.** TypeScript part is aligned with `ado-playwright` (feature slices, `@AC-` tags, `scripts/trace.mjs`). The Java part was checked on 15.12 on a small JUnit 5 + REST-assured project against the refund lab API (5 tests pass; skip, sleep, raw HTTP, print, helper, missing or removed AC tag, changed assertion and failing or erroring tests are all caught). Not yet checked with Cucumber runs or with Copilot writing the Java tests. Adapt the paths in `java/kit.config.json` to your framework.
+
+## The 3 approved examples (frozen; only the human owner changes them)
+1. **Reuse, not copy.** A new test calls existing steps, clients or fixtures. A new step only if none fits, only in the steps place. Reject: a passing test with a helper copied into the spec. -> rules `helper-in-spec`, `duplicate`, `location`.
+2. **Proof, not a claim.** At done: table AC -> tagged test -> result of a fresh run on the current commit; the same check runs in CI; a product defect is a known-defect test, never skipped, relaxed or left red. Reject: 0 tests run, a skip, a relaxed assertion. -> `fresh-run`, `skip`, `assertion-changed`, `known-defect`, `ac-tag`, CI steps.
+3. **New chat with small context.** "continue STORY-123" reads only `.work/STATE.md` (30 lines max) and continues from the next open AC. Reject: redoing done ACs, or STATE.md without expected values. -> skill `continue-story`, rule `state`.
+
+## Install into a repo
+Copy `common/*` and the stack folder (`typescript-playwright/*` or `java/*`) into the repo root. Result:
+```
+.github/copilot-instructions.md              (stack)
+.github/instructions/*.instructions.md       (stack, applyTo globs)
+.github/skills/story-to-tests/SKILL.md (+ STATE.template.md)
+.github/skills/continue-story/SKILL.md
+.github/agents/sdet-reviewer.agent.md
+.github/hooks/quality-gate.json
+scripts/kit/framework-check.mjs, scripts/kit/quality-gate.mjs
+kit.config.json                               (stack)
+```
+Add `.work/` to `.gitignore`. Add `ci/azure-pipelines-kit-steps.yml` steps to the pipeline (checkout `fetchDepth: 0`).
+If the repo already has overlapping skills (for example `.agents/skills/new-test-from-story`), keep one: two skills for the same job confuse the agent.
+
+## What runs where
+| Piece | Copilot CLI | VS Code agent | JetBrains | CI |
+|---|---|---|---|---|
+| instructions + applyTo | yes | yes | yes | - |
+| skills | yes | yes | check your plugin version | - |
+| custom agent `sdet-reviewer` | `--agent sdet-reviewer` / `/agent` | agent picker | check version | - |
+| hooks (pre + stop gate) | yes | yes (preview setting) | check version | - |
+| framework-check | via hook | via hook | run by hand | **yes, the real gate** |
+
+Hooks only guard the agent session. The CI step is what makes it binding.
+
+## Recommended settings (VS Code, Enterprise policy permitting)
+- `chat.agent.maxRequests`: raise from 25 (for example 60) so the agent can finish the check loop.
+- `github.copilot.chat.codesearch.enabled`: true (better reuse search).
+- Model: a strong model for writing tests; a different one for `sdet-reviewer`. Reasoning effort medium; high only for vague stories.
+- CLI: `copilot --agent ... ` with `--deny-tool "shell(git push)"`; `/context` to watch the budget; new chat via `continue <STORY-ID>`.
+
+## Self-test (no model calls)
+`node --test kit/tests/kit.test.mjs` builds small temp repos and checks that each rule fires and that a clean change passes.
+
+## Lessons from the lab runs (15.12)
+- `resultRegex` must read the summary line and must NOT count "expected failures" (known defects) as failures. A wrong regex made the gate block the correct known-defect answer 15 times.
+- Vague AC ("quickly", "soon"): plain Copilot and the kit both invented a test for it. The skill now marks it `question` in STATE.md, and the check rejects a test tagged with such an AC.
+- Exact global counts (unread count, list length) are flaky under parallel runs; the check's 3x repeat finds this.
+- The loop re-checks with 3 repeats: one green run is not proof (a loop run said "done" with a flaky count test that failed 3 of 30 on repeat).
+- Copilot CLI sometimes hangs in its `run_dynamic_workflow` tool (1 of 11 runs). Use `--max-ai-credits` and a time limit on unattended runs.

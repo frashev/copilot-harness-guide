@@ -1,0 +1,23 @@
+---
+name: story-to-tests
+description: Use when asked to automate tests for a user story or its acceptance criteria (from stories/, Jira or Azure DevOps) inside this framework. Reuses existing steps, keeps a small handover file, and proves the result with a fresh independent check.
+---
+# Story to tests
+
+If `.work/STATE.md` already exists for this story, use the `continue-story` skill instead.
+
+1. **Read narrowly.** The story (file in `stories/`, or the work item through the Azure DevOps / Jira MCP tool), `AGENTS.md`, the framework guidelines, the target area's public entry (`features/<slice>/index.ts` or the steps package) and ONE existing test in that area. Do not scan the whole repo.
+2. **Reuse inventory.** List what already exists for this story: fixtures, clients, data builders, UI helpers / page objects, step definitions (grep exported names). Write it down before any code.
+3. **Write `.work/STATE.md`** from `STATE.template.md` (max 30 lines). One row per AC with a concrete example: "given <data>, when <action>, then <exact expected value>".
+   **Vague AC** (no measurable expected value, for example "quickly", "soon", "user-friendly", "appropriate", "as expected"): do NOT write a test for it and do NOT tag any test with its id. Set its Status to `question`, write a proposed concrete example for the human to approve (for example "a new message shows in the inbox within 5 s"), and list it under "Questions" in the final answer. The check rejects a test tagged with an AC whose status is `question`.
+   Other unclear points:
+   - pair mode: ask the human ONE question, then continue;
+   - autonomous mode: write the assumption under `Assumptions:` and STOP if it would decide an expected result.
+4. **One AC at a time.** Write the test first, run it alone and look at the failure or pass message. Add a new helper only if the inventory has none, and only in the framework's place for it. Tag the test with its AC id.
+5. **Product disagrees with the AC?** Keep the expected value. Mark the test as a known defect (see the instructions file), draft the defect in `.work/defects/<ID>.md` from `templates/defect.md`, and tell the human. Never skip or relax.
+6. **After each AC:** update its row in STATE.md (test title, file, result), and set `Next:`.
+7. **Context budget.** After 3 ACs, or when the chat feels long (use `/context` in the CLI), save STATE.md and tell the human: "Start a new chat with: continue <STORY-ID>".
+8. **Proof before done.** Run `node scripts/kit/framework-check.mjs --run`. Fix the cause of every finding (never the check). Final answer:
+   - table `AC | test title | file | fresh-run result`;
+   - the check's first line (commit, counts);
+   - "Not checked:" (for example: other browsers, data volume, flakiness beyond one run).
