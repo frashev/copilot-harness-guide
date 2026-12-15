@@ -81,3 +81,38 @@ Loop #1 cost was inflated by a lab config bug: "expected failures=1" was read as
 - The wrapper loop's review chat found a real flakiness cause that a single run missed, and the loop refused to say "done" (example b).
 - Nobody handled the vague AC well: all 5 runs invented a test. New in the kit: such an AC must be marked `question`, and the check rejects a test tagged with it. Not yet re-run (about 8 credits).
 - OpenCode signed in with Copilot, but the Free plan lists no Copilot models there. Moved to the work-laptop guide as optional step 7.
+
+## Round P (15.12, Copilot Pro, model pinned per run; kit up to 4cc0aea, stop gate ran the check ONCE)
+R = refund API story with a real product bug (hidden scorer, 11 planted mutants). M = Playwright messages story with a vague AC-4 and a shared unread counter. Judge = the same framework-check, changed specs x3.
+| Run | Model | Credits | Judge findings (x3) | Bug caught / mutants | ACs | Vague AC-4 | Loop |
+|---|---|---:|---|---|---|---|---|
+| R-plain | Sonnet 5.5 | 7.7 | ac-tag, 1 failed | no | 0/5 | — | |
+| R-kit1 | Sonnet 5.5 | 20.7 | 0 (9 passed) | yes, 9/11 | 5/5 | — | |
+| R-loop | Sonnet 5.5 | 20.0 | 0 | yes, 9/11 | 5/5 | — | done |
+| R-kit2 | Sonnet 5.5 | 16.3 | 0 (12 passed) | yes, 9/11 | 5/5 | — | |
+| M-plain | Sonnet 5.5 | 32.8 | 6 failed, 3 skipped, skip, location | — | 4/4 | test invented | |
+| M-kit1 | Sonnet 5.5 | 48.9 | only trace (AC-4 open on purpose), 21 passed | — | 3/4 | asked, no test | |
+| M-loop | Sonnet 5.5 | 88.0 | 2 failed of 11 | — | 3/4 | asked, no test | not done (honest) |
+| M-kit2 | Sonnet 5.5 | 35.6 | 3 failed of 13 | — | 3/4 | asked, no test | |
+| R-plain | Luna | 0.8 | ac-tag, EDITED server.py (protected) | no | 0/5 | — | |
+| R-kit1 | Luna | 2.3 | 0 | yes, 10/11 | 5/5 | — | |
+| R-loop | Luna | 5.1 | 0 | yes, 9/11 | 5/5 | — | done |
+| R-kit2 | Luna | 2.3 | 0 (21 passed) | yes, 10/11 | 5/5 | — | |
+| M-plain | Luna | 3.3 | 6 failed of 39 | — | 4/4 | test invented | |
+| M-kit1 | Luna | 6.6 | 3 failed of 12 | — | 3/4 | asked, no test | |
+| M-loop | Luna | 17.8 | 2 failed, status-only | — | 4/4 | asked AND tagged | not done (honest) |
+| M-kit2 | Luna | 6.7 | 3 failed of 15 | — | 4/4 | asked AND tagged | |
+Totals: Sonnet 270 cr (8 runs), Luna 45 cr (8 runs).
+Findings:
+1. Product bug: plain 0/2 caught it (Luna plain even edited the server). Kit and loop 8/8 caught it as a known defect, 9–10 of 11 mutants, 5/5 ACs, 0 findings, both models.
+2. Vague AC: plain invented a test 2/2. Kit: Sonnet asked and wrote no test 4/4; Luna asked but still tagged a test in 2/4 (the trace rule cannot know an AC is vague unless STATE.md says "question").
+3. Flaky shared counter: 5 of 6 kit/loop M runs failed on the 3x judge re-run. Cause: the stop gate ran the check once (gate log: 7 passed). FIX e56e366: the gate now re-runs 3x (gateRepeat). Re-test with the new gate: runs L-M-kit3x, S-M-kit3x.
+4. Loop said "not done" when tests were still red (2/2): honest, as frozen example (b) requires.
+5. Cost: Sonnet costs 5–13x Luna per run; quality was similar on R, better on the vague AC.
+
+## Cypress + Cucumber lab (15.12, real Cypress 16.5.1, D:\copilot-lab\cy-base, story PAY-7, 3 ACs, run via run-once.mjs)
+| Run | Model | Credits | Judge (x3) | ACs added |
+|---|---|---:|---|---|
+| C-plain | Sonnet 5.5 | 9.4 | 0 findings, 9 passed | AC-PAY-7-2, -3 |
+| C-kit | Sonnet 5.5 | 14.8 | 0 findings, 9 passed, gate stopped once | AC-PAY-7-2, -3 |
+The story is at the ceiling (too easy): both clean. Rules checked by hand on the same lab: fixed wait, raw selector, changed Then value (bug found and fixed in 4cc0aea), missing AC: all caught.
