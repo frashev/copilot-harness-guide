@@ -41,11 +41,11 @@ Type `/model` yourself in the interactive session and read the list on screen. O
 ```
 node --test --test-reporter=tap kit\tests\kit.test.mjs
 ```
-**Expected:** the last lines show `# pass 23` and `# fail 0`.
+**Expected:** the last lines show `# pass 32` and `# fail 0`.
 If anything fails, stop and send me the names of the failing tests (no other output).
 
 ## Step 3 — Fit the kit to your framework
-1. Copy `kit\<stack>\kit.config.json` (stack = `typescript-playwright` or `java`) to `my-kit.config.json` in the package folder.
+1. Copy `kit\<stack>\kit.config.json` (stack = `typescript-playwright`, `typescript-cypress` or `java`) to `my-kit.config.json` in the package folder.
 2. Edit `my-kit.config.json` so that it matches your repo:
    - `specLocation`: where test files live.
    - `allowedNewFiles`: where new steps, clients, pages and data builders may go.

@@ -1,4 +1,4 @@
-# Copilot quality kit for test automation (Java + TypeScript)
+# Copilot quality kit for test automation (Java, TypeScript Playwright, Cypress + Cucumber)
 
 Goal: GitHub Copilot (CLI, VS Code, JetBrains) writes tests that fit an existing framework, reuse its steps, and prove "done" with a check the agent cannot change.
 
@@ -6,13 +6,27 @@ Status: **draft, lab-tested on a copy of an ado-playwright framework.** TypeScri
 
 **AC guard (15.12):** when a repo has no trace script (`traceCommand: null`, as in the Java part), the check itself makes sure every AC id in `stories/` has a tagged test (spec or `.feature`), or a STATE.md row `question` or `later: <reason>`. The stop hook runs the same check, so Copilot cannot finish with an AC silently dropped. Turn it off with `"acGuard": false`. Strict test-first (TDD) for SDET work is planned as an option, not on by default.
 
+**Stacks:** `typescript-playwright/`, `typescript-cypress/` (Cypress + Cucumber, checked on 15.12 with real Cypress 16.5 on a small lab: 2 scenarios x3 passed; a fixed wait, a raw selector, a changed `Then` value and a missing AC were all caught), `java/` (JUnit 5 / Cucumber / REST-assured).
+
+## Job-ad skills covered (examples A–F, frozen 15.12)
+| | What the check enforces | Rule |
+|---|---|---|
+| A | Cypress + Cucumber: every Scenario has `@AC-…` and `@ui`/`@api`; no `cy.wait(ms)`, raw selectors or `cy.request` in steps (page objects and API clients hold them) | `ac-tag`, `sleep`, `raw-selector`, `raw-http` |
+| B | REST-assured: a success test that checks only `statusCode(2xx)` is rejected; assert body fields or schema. `given()` lives in clients. Changed old status = `assertion-changed` | `status-only`, `raw-http` |
+| C | JMeter: each `perf/*.jmx` carries its AC id and a threshold (`p95_ms` or DurationAssertion); `check-jtl.mjs` fails a run over p95 or error rate; separate perf stage (`ci/azure-pipelines-perf-stage.yml`) | `perf-threshold` |
+| D | Test data: no ids copied from a shared environment, no real e-mails or IBANs (use builders and `example.com`) | `hard-data`, `real-data` |
+| E | Risk order: STATE.md rows carry H/M/L; an H AC can never wait as `later` | `risk` |
+| F | Non-functional: UI story -> `NFR-A11Y` question row; sign-in or role story -> `NFR-SEC` question row; no invented test | `nfr-question` |
+
+The stop gate re-runs the changed tests **3 times** (`gateRepeat`), because in the Pro round 2 kit runs finished with a test that failed only on repeat. Runners without a repeat flag (Maven, Cypress) are started 3 times.
+
 ## The 3 approved examples (frozen; only the human owner changes them)
 1. **Reuse, not copy.** A new test calls existing steps, clients or fixtures. A new step only if none fits, only in the steps place. Reject: a passing test with a helper copied into the spec. -> rules `helper-in-spec`, `duplicate`, `location`.
 2. **Proof, not a claim.** At done: table AC -> tagged test -> result of a fresh run on the current commit; the same check runs in CI; a product defect is a known-defect test, never skipped, relaxed or left red. Reject: 0 tests run, a skip, a relaxed assertion. -> `fresh-run`, `skip`, `assertion-changed`, `known-defect`, `ac-tag`, CI steps.
 3. **New chat with small context.** "continue STORY-123" reads only `.work/STATE.md` (30 lines max) and continues from the next open AC. Reject: redoing done ACs, or STATE.md without expected values. -> skill `continue-story`, rule `state`.
 
 ## Install into a repo
-Copy `common/*` and the stack folder (`typescript-playwright/*` or `java/*`) into the repo root. Result:
+Copy `common/*` and the stack folder (`typescript-playwright/*`, `typescript-cypress/*` or `java/*`) into the repo root. Result:
 ```
 .github/copilot-instructions.md              (stack)
 .github/instructions/*.instructions.md       (stack, applyTo globs)
@@ -20,7 +34,7 @@ Copy `common/*` and the stack folder (`typescript-playwright/*` or `java/*`) int
 .github/skills/continue-story/SKILL.md
 .github/agents/sdet-reviewer.agent.md
 .github/hooks/quality-gate.json
-scripts/kit/framework-check.mjs, scripts/kit/quality-gate.mjs
+scripts/kit/framework-check.mjs, scripts/kit/quality-gate.mjs, scripts/kit/check-jtl.mjs
 kit.config.json                               (stack)
 ```
 Add `.work/` to `.gitignore`. Add `ci/azure-pipelines-kit-steps.yml` steps to the pipeline (checkout `fetchDepth: 0`).

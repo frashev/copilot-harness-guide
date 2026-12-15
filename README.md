@@ -13,16 +13,16 @@ The only AI service that sees your code is GitHub Copilot itself. The kit makes 
 | `kit/LAB-RESULTS.md` | All lab runs with numbers (rounds 14.12 and 15.12, ~27 runs, personal Copilot Free account). |
 | `kit/work-laptop/START-HERE.md` | **Start here** to test the kit with your Enterprise account (steps 1–6, 4b wrapper loop, optional 7 OpenCode). |
 | `kit/work-laptop/RESULTS.md` | Template for your results (numbers and yes/no only). |
-| `kit/typescript-playwright/`, `kit/java/` | Stack-specific instructions and `kit.config.json`. |
+| `kit/typescript-playwright/`, `kit/typescript-cypress/`, `kit/java/` | Stack-specific instructions and `kit.config.json` (Playwright; Cypress + Cucumber; Java with REST-assured). |
 | `kit/common/` | Shared skills, agent, hooks and scripts. |
 | `kit/opencode/opencode.json` | Optional: OpenCode with GitHub Copilot as the only provider. |
-| `kit/ci/` | Azure DevOps pipeline steps that run the same check in CI. |
+| `kit/ci/` | Azure DevOps pipeline steps that run the same check in CI, and a separate JMeter performance stage. |
 
 ## First commands on a new machine
 ```
 git clone https://github.com/frashev/copilot-harness-guide.git
 cd copilot-harness-guide
-node --test --test-reporter=tap kit\tests\kit.test.mjs   # expect: pass 23, fail 0
+node --test --test-reporter=tap kit\tests\kit.test.mjs   # expect: pass 32, fail 0
 ```
 Then follow `kit/work-laptop/START-HERE.md`.
 
