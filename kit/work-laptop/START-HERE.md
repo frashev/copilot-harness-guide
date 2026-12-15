@@ -79,7 +79,7 @@ Your repo is never changed: each run works on a fresh clone in `runs\<label>-<ti
 - Every run prints a result and writes `result.json`.
 - In the lab, the kit runs had **0 findings**, every AC tagged, and the open questions listed. The plain runs missed some of that.
 - C2 should read `.work\STATE.md` and continue, not start again. In the lab it cost about 0.35 to 0.46 credits.
-- C1 often ignores "only the first 2" and does all ACs (seen in 3 of 3 lab runs). Then C2 only checks and stops. Write down what C1 did.
+- C1 often ignores "only the first 2" and does all ACs (seen in 2 of 2 lab runs). Then C2 only checks and stops. Write down what C1 did.
 
 Copy the numbers into `RESULTS.md`. Then open each `diff.patch` and score it yourself (second table in `RESULTS.md`).
 This is the most important result: **would you merge it?**
