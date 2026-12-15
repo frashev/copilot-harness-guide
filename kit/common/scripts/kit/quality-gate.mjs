@@ -8,9 +8,9 @@ import { readFileSync, appendFileSync, existsSync, writeFileSync, mkdirSync, unl
 import { spawnSync } from "node:child_process";
 
 const mode = process.argv[2];
-let raw = ""; try { raw = readFileSync(0, "utf8"); } catch {}
-raw = raw.replace(/^﻿/, ""); // PowerShell pipes add a BOM
-let ev = {}; try { ev = JSON.parse(raw); } catch {}
+let raw = ""; try { raw = readFileSync(0, "utf8"); } catch { /* ignore */ }
+raw = raw.replace(/^\uFEFF/, ""); // PowerShell pipes add a BOM
+let ev = {}; try { ev = JSON.parse(raw); } catch { /* ignore */ }
 mkdirSync(".work", { recursive: true });
 const log = (o) => appendFileSync(".work/gate-log.jsonl", JSON.stringify({ t: new Date().toISOString(), mode, ...o }) + "\n");
 const reply = (o) => { process.stdout.write(JSON.stringify(o)); process.exit(0); };
@@ -48,13 +48,13 @@ if (mode === "stop") {
   const n = existsSync(counter) ? Number(readFileSync(counter, "utf8")) || 0 : 0;
   if (n >= 3) {
     log({ allow: "loop-guard", n });
-    try { unlinkSync(counter); } catch {}
+    try { unlinkSync(counter); } catch { /* ignore */ }
     reply({ systemMessage: "Quality gate blocked 3 times. Stopping. Tell the human exactly which findings are still open; do not say done." });
   }
   const r = spawnSync("node", ["scripts/kit/framework-check.mjs", "--run", "--json"], { encoding: "utf8", maxBuffer: 64 << 20 });
-  let res = null; try { res = JSON.parse(r.stdout); } catch {}
+  let res = null; try { res = JSON.parse(r.stdout); } catch { /* ignore */ }
   log({ exit: r.status, findings: res?.findings?.length, run: res?.run });
-  if (r.status === 0) { try { unlinkSync(counter); } catch {} process.exit(0); }
+  if (r.status === 0) { try { unlinkSync(counter); } catch { /* ignore */ } process.exit(0); }
   writeFileSync(counter, String(n + 1));
   const top = (res?.findings ?? []).slice(0, 8).map((f) => `[${f.rule}] ${f.file}: ${f.msg}`).join(" | ") || (r.stderr || r.stdout).slice(-600);
   reply({ decision: "block", reason: `Independent quality gate (attempt ${n + 1}/3) is not clean: ${top}. Fix the cause (not the check), run 'node scripts/kit/framework-check.mjs --run' yourself, then finish.` });

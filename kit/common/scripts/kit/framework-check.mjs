@@ -6,9 +6,8 @@
 //   --run    also run the changed specs fresh and require: >0 passed, 0 failed, 0 skipped, 0 flaky.
 //   --repeat run each changed spec N times (flakiness check, use in CI).
 // Exit 0 = clean. Exit 1 = findings (printed one per line, or as JSON).
-import { readFileSync, existsSync, readdirSync } from "node:fs";
+import { readFileSync, existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import path from "node:path";
 
 const argv = process.argv.slice(2);
 const opt = (name, dflt) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : dflt; };
