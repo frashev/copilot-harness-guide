@@ -35,12 +35,13 @@ copilot
 ```
 **Expected:** you are signed in as your work user, and `/model` lists the Enterprise models.
 Pick one strong model name from the list and use it in all runs below. Write it in `RESULTS.md`.
+Type `/model` yourself in the interactive session and read the list on screen. Other ways to list models (for example through ACP) may show 0 even when models are available.
 
 ## Step 2 — Check the kit itself (no Copilot calls)
 ```
 node --test --test-reporter=tap kit\tests\kit.test.mjs
 ```
-**Expected:** the last lines show `# pass 21` and `# fail 0`.
+**Expected:** the last lines show `# pass 22` and `# fail 0`.
 If anything fails, stop and send me the names of the failing tests (no other output).
 
 ## Step 3 — Fit the kit to your framework
@@ -63,22 +64,25 @@ node <package>\kit\common\scripts\kit\framework-check.mjs --config <package>\my-
 ```
 node <package>\kit\common\scripts\kit\framework-check.mjs --config <package>\my-kit.config.json --run
 ```
-**Expected:** an `assertion-changed` finding, and the fresh run shows 1 failed. If you see `passed=0` but the tests really passed, fix `resultRegex` and try again.
+**Expected:** an `assertion-changed` finding, and the fresh run shows 1 failed. Both are the CORRECT result: the check caught the changed value. If you see `passed=0` but the tests really passed, fix `resultRegex` and try again.
 Delete `C:\work\kit-check` afterwards.
 
 ## Step 4 — Plain Copilot against Copilot with the kit (same story, same model)
 Run these 6 commands one after another (about 5–10 minutes each). Replace the paths and the model name.
 ```
 $R = "C:\src\my-tests"; $S = "C:\work\stories\QA-123-short-title.md"; $M = "<model name>"; $K = "typescript-playwright"
-.\tools\run-once.ps1 -Repo $R -Story $S -Stack $K -Model $M -Label A1-plain
-.\tools\run-once.ps1 -Repo $R -Story $S -Stack $K -Model $M -Label A2-plain
-.\tools\run-once.ps1 -Repo $R -Story $S -Stack $K -Model $M -Label B1-kit -WithKit
-.\tools\run-once.ps1 -Repo $R -Story $S -Stack $K -Model $M -Label B2-kit -WithKit
-.\tools\run-once.ps1 -Repo $R -Story $S -Stack $K -Model $M -Label C1-part1 -WithKit -Mode part1
-.\tools\run-once.ps1 -Repo $R -Story $S -Stack $K -Model $M -Label C2-continue -WithKit -Mode continue -Reuse <work folder printed by C1>
+node tools\run-once.mjs --repo $R --story $S --stack $K --model $M --label A1-plain
+node tools\run-once.mjs --repo $R --story $S --stack $K --model $M --label A2-plain
+node tools\run-once.mjs --repo $R --story $S --stack $K --model $M --label B1-kit --with-kit
+node tools\run-once.mjs --repo $R --story $S --stack $K --model $M --label B2-kit --with-kit
+node tools\run-once.mjs --repo $R --story $S --stack $K --model $M --label C1-part1 --with-kit --mode part1
+node tools\run-once.mjs --repo $R --story $S --stack $K --model $M --label C2-continue --with-kit --mode continue --reuse <work folder printed by C1>
 ```
-First, try it once with `-DryRun` added. That makes no Copilot call and only checks the paths. In a dry run, a `trace` finding is normal (the story's ACs have no tests yet).
-If PowerShell says that running scripts is disabled, ask your IT team. Do not change the policy yourself.
+`run-once.mjs` needs only Node.js, so the PowerShell script policy does not matter.
+The PowerShell version does the same job. If you prefer it, start it in a bypass process (no admin, no policy change):
+`powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\tools\run-once.ps1 -Repo $R -Story $S -Stack $K -Model $M -Label A1-plain`
+If `copilot` is not on PATH, add `--copilot-js <path to @github\copilot\npm-loader.js>`.
+First, try it once with `--dry-run` added (`-DryRun` for the .ps1). That makes no Copilot call and only checks the paths. In a dry run, a `trace` finding is normal (the story's ACs have no tests yet).
 Your repo is never changed: each run works on a fresh clone in `runs\<label>-<time>\work`.
 **Expected:**
 - Every run prints a result and writes `result.json`.
