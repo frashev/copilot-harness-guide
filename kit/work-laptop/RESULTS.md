@@ -1,6 +1,6 @@
 # Copilot kit test on the work account — results
 
-Fill this in by hand. Send me ONLY this file (numbers and yes/no). No code, no logs, no story text.
+Fill this in by hand. Share ONLY this file (numbers and yes/no). No code, no logs, no story text.
 
 Date: ____  Copilot CLI version (`copilot --version`): ____  Stack: TypeScript / Java
 Model (pinned, same for all runs): ____  Repo size (rough number of test files): ____

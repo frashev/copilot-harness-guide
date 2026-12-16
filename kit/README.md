@@ -1,14 +1,14 @@
 # Copilot quality kit for test automation (Java, TypeScript Playwright, Cypress + Cucumber)
 
-Goal: GitHub Copilot (CLI, VS Code, JetBrains) writes tests that fit an existing framework, reuse its steps, and prove "done" with a check the agent cannot change.
+Goal: GitHub Copilot writes tests that fit an existing framework, reuse its steps, and prove "done" with a check that a script runs, not the model. The hooks block agent edits to the check; the CI step is the binding gate.
 
-Status: **draft, lab-tested on a copy of an ado-playwright framework.** TypeScript part is aligned with `ado-playwright` (feature slices, `@AC-` tags, `scripts/trace.mjs`). The Java part was checked on 15.12 on a small JUnit 5 + REST-assured project against the refund lab API (5 tests pass; skip, sleep, raw HTTP, print, helper, missing or removed AC tag, changed assertion and failing or erroring tests are all caught). Not yet checked with Cucumber runs or with Copilot writing the Java tests. Adapt the paths in `java/kit.config.json` to your framework.
+Status: **lab-tested, not yet used on a real product repo.** 90 lab runs on small synthetic projects (14.12 to 16.12, personal Copilot Free, Pro and Pro+ accounts, Copilot CLI; see `LAB-RESULTS.md`). No Enterprise account; hooks in VS Code, JetBrains and the desktop app were not tested. TypeScript part is aligned with `ado-playwright` (feature slices, `@AC-` tags, `scripts/trace.mjs`). The Java part was checked on 15.12 on a small JUnit 5 + REST-assured project against the refund lab API (5 tests pass; skip, sleep, raw HTTP, print, helper, missing or removed AC tag, changed assertion and failing or erroring tests are all caught). On 16.12 Copilot wrote the Java tests in 9 lab runs with real Maven (JUnit 5 tags); Cucumber with Java is still not run. Adapt the paths in `java/kit.config.json` to your framework.
 
 **AC guard (15.12, stricter since 16.12, see Hardening):** when a repo has no trace script (`traceCommand: null`, as in the Java part), the check itself makes sure every AC id in `stories/` has a tagged test (spec or `.feature`), or a STATE.md row `question` (vague AC only) or `later: <reason>` (person-approved id only). The stop hook runs the same check, so Copilot cannot finish with an AC silently dropped. Turn it off with `"acGuard": false`. Strict test-first (TDD) for SDET work is planned as an option, not on by default.
 
 **Stacks:** `typescript-playwright/`, `typescript-cypress/` (Cypress + Cucumber, checked on 15.12 with real Cypress 16.5 on a small lab: 2 scenarios x3 passed; a fixed wait, a raw selector, a changed `Then` value and a missing AC were all caught), `java/` (JUnit 5 / Cucumber / REST-assured).
 
-## Job-ad skills covered (examples A–F, frozen 15.12)
+## More stacks and rules (examples A–F, frozen 15.12)
 | | What the check enforces | Rule |
 |---|---|---|
 | A | Cypress + Cucumber: every Scenario has `@AC-…` and `@ui`/`@api`; no `cy.wait(ms)`, raw selectors or `cy.request` in steps (page objects and API clients hold them) | `ac-tag`, `sleep`, `raw-selector`, `raw-http` |
@@ -18,11 +18,11 @@ Status: **draft, lab-tested on a copy of an ado-playwright framework.** TypeScri
 | E | Risk order: STATE.md rows carry H/M/L; an H AC can never wait as `later` | `risk` |
 | F | Non-functional: UI story -> `NFR-A11Y` question row; sign-in or role story -> `NFR-SEC` question row; no invented test | `nfr-question` |
 
-**Vague-word rule (16.12):** the check reads the story. An AC with a vague word (`vagueWords` in the config: quickly, soon, user-friendly, appropriate, as expected ...) and no number or quoted exact text cannot be claimed by a test (`vague-ac-tested`); it needs a `question` row instead. Only a human edit of the story clears it. Reason: in the Pro round, Luna tagged a test on the vague AC in 3 of 5 kit runs.
+**Vague-word rule (16.12):** the check reads the story. An AC with a vague word (`vagueWords` in the config: quickly, soon, user-friendly, appropriate, as expected ...) and no number or quoted exact text cannot be claimed by a test (`vague-ac-tested`); it needs a `question` row instead. Only a human edit of the story clears it. Reason: Luna tagged a test on the vague AC in 3 of 4 kit runs on the Playwright story (Round P and the 3x gate re-test in `LAB-RESULTS.md`).
 
 **Known defects without "expected to fail" (16.12):** Cucumber and JUnit have no `test.fail()`. A scenario tagged `@known-defect` with `# known-defect: <ID>` is left out of the must-pass run (`knownDefect.excludeArgs`) and run alone, where it must still fail (`known-defect-passes` if it does not). **Product code is protected** (`app/`, `src/`, `src/main/` in `protected`): in round C2 one kit run fixed the product to get green. The Java part was run with real Maven 3.9 on 16.12 (JUnit tags; Cucumber with Java not run).
 
-The stop gate re-runs the changed tests **3 times** (`gateRepeat`), because in the Pro round 2 kit runs finished with a test that failed only on repeat. Runners without a repeat flag (Maven, Cypress) are started 3 times.
+The stop gate re-runs the changed tests **3 times** (`gateRepeat`), because in the Pro round 5 of 6 kit and loop runs on the Playwright story failed when the judge repeated the tests. Runners without a repeat flag (Maven, Cypress) are started 3 times.
 
 ## Hardening (16.12)
 Two red-team runs found ways to get a green gate without proof. Six reject examples (frozen by the owner) now hold. Self-test: 74 tests.
@@ -47,6 +47,7 @@ Two red-team runs found ways to get a green gate without proof. Six reject examp
 **Tune false alarms.** `no-assert` accepts a call whose name says it checks (`assert…`, `expect…`, `verify…`, `should…`, `check…`, `validate…`, `ensure…`, `then…`). If your helpers have other names, add a regex: `"noAssert": { "checks": "..." }` in `kit.config.json`.
 
 **Limits (known, not covered).**
+- The red teams used fake runners for Playwright and Cypress. The story runs in `LAB-RESULTS.md` were made before the hardening; the hardened kit is covered by the self-tests.
 - Playwright has no separate known-defect run, so a `test.fail` test that fails by a crash is not detected there; the person's approval of the id is the only guard. Java relies on Maven `Errors: n`; Cypress on a list of crash texts (`knownDefect.crashRegex`).
 - `no-assert` reads names and shapes, it does not run code: a helper that is named like a check but checks nothing passes; `if (false) test(...)` and assertions behind a condition are not seen.
 - With a trace script (`traceCommand`, Playwright stack) the built-in AC guard is off, so example D depends on that script.
@@ -84,12 +85,12 @@ If the repo already has overlapping skills (for example `.agents/skills/new-test
 | hooks (pre + stop gate) | yes | yes (preview setting) | check version | - |
 | framework-check | via hook | via hook | run by hand | **yes, the real gate** |
 
-Hooks only guard the agent session. The CI step is what makes it binding.
+Hooks only guard the agent session. The CI step is what makes it binding. Only the Copilot CLI column was run in the lab; the VS Code and JetBrains columns come from the documentation.
 
-## Recommended settings (VS Code, Enterprise policy permitting)
+## Recommended settings (VS Code, company policy permitting; not tested in the lab)
 - `chat.agent.maxRequests`: raise from 25 (for example 60) so the agent can finish the check loop.
 - `github.copilot.chat.codesearch.enabled`: true (better reuse search).
-- Model: a strong model for writing tests; a different one for `sdet-reviewer`. Reasoning effort medium; high only for vague stories.
+- Model: Claude Sonnet 5.5 was the cheapest strong setup in the lab (about 20 credits for a small story with the kit); a different model for `sdet-reviewer`. Reasoning effort medium; high only for vague stories.
 - CLI: `copilot --agent ... ` with `--deny-tool "shell(git push)"`; `/context` to watch the budget; new chat via `continue <STORY-ID>`.
 
 ## Self-test (no model calls)
