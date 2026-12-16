@@ -116,3 +116,10 @@ Findings:
 | C-plain | Sonnet 5.5 | 9.4 | 0 findings, 9 passed | AC-PAY-7-2, -3 |
 | C-kit | Sonnet 5.5 | 14.8 | 0 findings, 9 passed, gate stopped once | AC-PAY-7-2, -3 |
 The story is at the ceiling (too easy): both clean. Rules checked by hand on the same lab: fixed wait, raw selector, changed Then value (bug found and fixed in 4cc0aea), missing AC: all caught.
+
+### Re-test of the 3x stop gate (kit 6a93e19, story M, 15.12)
+| Run | Model | Credits | Judge (x3) | Vague AC-4 | Gate stops |
+|---|---|---:|---|---|---|
+| M-kit3x | Luna | 15.7 | 0 findings, 36 passed 0 failed | tagged a test, did not ask | 3 |
+| M-kit3x | Sonnet 5.5 | 54.1 | only trace (AC-4 open on purpose), 21 passed 0 failed | asked, no test | 4 |
+Result: with the 3x gate, 2 of 2 runs finished with tests that pass on repeat (before: 5 of 6 failed). Cost went up (Luna 6.7 -> 15.7, Sonnet 36-49 -> 54). Luna still turns the vague AC into a test.

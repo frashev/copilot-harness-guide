@@ -45,6 +45,24 @@ const stateRows = () => {
 const isQuestion = (r) => /question|vague/i.test(r.status);
 const isLater = (r) => /^(later|manual)\s*:\s*\S.{2,}/i.test(r.status);
 
+// Vague ACs, read from the human-owned stories: a vague word, and no number and no quoted exact text.
+// The agent cannot clear this: only a human edit of the story (a measurable value) does.
+const vagueIds = () => {
+  if (cfg.vagueCheck === false || !cfg.acTag) return [];
+  const words = cfg.vagueWords ?? ["quickly", "quick", "fast", "soon", "promptly", "timely", "immediately", "user-friendly", "friendly", "intuitive", "easy", "easily", "appropriate", "appropriately", "as expected", "properly", "correctly", "reasonable", "good", "nice", "clear", "clearly", "seamless", "smooth", "efficient", "robust", "etc"];
+  const wordRe = new RegExp(`\\b(${words.map((x) => x.replace(/[-.]/g, "\\$&")).join("|")})\\b`, "i");
+  const idRe = new RegExp(cfg.acTag.replace(/^@/, ""));
+  const out = new Set();
+  const dir = cfg.storiesDir ?? "stories/";
+  for (const f of lines(git("ls-files", dir)).concat(lines(git("ls-files", "--others", "--exclude-standard", dir))).map(norm).filter((x) => existsSync(x)))
+    for (const l of readFileSync(f, "utf8").split(/\r?\n/)) {
+      const id = l.match(idRe)?.[0]; if (!id) continue;
+      const rest = l.replace(id, "").replace(/"[^"]*"|'[^']*'|`[^`]*`|\u201c[^\u201d]*\u201d/g, " QUOTED ");
+      if (wordRe.test(rest) && !/\d/.test(rest) && !/QUOTED/.test(rest)) out.add(id);
+    }
+  return [...out];
+};
+
 // ---------- which files changed ----------
 const changed = flag("--all")
   ? lines(git("ls-files")).concat(lines(git("ls-files", "--others", "--exclude-standard")))
@@ -221,9 +239,21 @@ if (!cfg.traceCommand && cfg.acGuard !== false && cfg.acTag) {
   const wanted = ids(all.filter((f) => f.startsWith(storiesDir) && /\.(md|txt|feature)$/i.test(f)));
   const tested = ids(all.filter((f) => inScope(f) && !f.startsWith(storiesDir) && (isSpec(f) || f.endsWith(".feature") || perfRe.test(f))));
   const waiting = new Set((stateRows() ?? []).filter((r) => isQuestion(r) || isLater(r)).map((r) => r.id));
+  const vagueSet = new Set(vagueIds());
   for (const id of [...wanted].sort())
     if (!tested.has(id) && !waiting.has(id))
-      add("traceability", "ac-coverage", `${id} has no test tagged with it. Add one, or mark it in .work/STATE.md as "question" (vague) or "later: <reason>".`);
+      add("traceability", "ac-coverage", vagueSet.has(id)
+        ? `${id} is vague in the story (no number, no exact text). Do not write a test: add a row for it in .work/STATE.md with Status "question" and a proposed example, and ask the human.`
+        : `${id} has no test tagged with it. Add one, or mark it in .work/STATE.md as "question" (vague) or "later: <reason>".`);
+}
+
+// ---------- rule: a vague AC in the story cannot be claimed by a test ----------
+const vagueNow = vagueIds();
+const tagged = (text, id) => new RegExp(`(^|[^\\w-])@?${id.replace(/[-]/g, "\\-")}(?![\\w-])`).test(text);
+for (const f of specs) {
+  const text = readFileSync(f, "utf8");
+  for (const id of vagueNow) if (tagged(text, id))
+    add(f, "vague-ac-tested", `${id} is vague in the story (no number, no exact text), but a test is tagged with it. Do not guess: remove the test and the tag, and ask the human to put a measurable value in the story.`);
 }
 
 // ---------- rule: the handover file is small and has expected values ----------
@@ -245,7 +275,7 @@ if (rowsNow) {
   const questions = acRows.filter(isQuestion).map((r) => r.id);
   for (const f of specs) {
     const text = readFileSync(f, "utf8");
-    for (const q of questions) if (new RegExp(`(^|[^\\w-])@?${q.replace(/[-]/g, "\\-")}(?![\\w-])`).test(text))
+    for (const q of questions.filter((x) => !vagueNow.includes(x))) if (new RegExp(`(^|[^\\w-])@?${q.replace(/[-]/g, "\\-")}(?![\\w-])`).test(text))
       add(f, "vague-ac-tested", `${q} is marked "question" in STATE.md, but a test is tagged with it. Ask the human for the expected value first.`);
   }
   // Non-functional questions: a UI story needs an accessibility row, a sign-in / role story a security row.

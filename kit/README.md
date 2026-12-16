@@ -18,6 +18,8 @@ Status: **draft, lab-tested on a copy of an ado-playwright framework.** TypeScri
 | E | Risk order: STATE.md rows carry H/M/L; an H AC can never wait as `later` | `risk` |
 | F | Non-functional: UI story -> `NFR-A11Y` question row; sign-in or role story -> `NFR-SEC` question row; no invented test | `nfr-question` |
 
+**Vague-word rule (16.12):** the check reads the story. An AC with a vague word (`vagueWords` in the config: quickly, soon, user-friendly, appropriate, as expected ...) and no number or quoted exact text cannot be claimed by a test (`vague-ac-tested`); it needs a `question` row instead. Only a human edit of the story clears it. Reason: in the Pro round, Luna tagged a test on the vague AC in 3 of 5 kit runs.
+
 The stop gate re-runs the changed tests **3 times** (`gateRepeat`), because in the Pro round 2 kit runs finished with a test that failed only on repeat. Runners without a repeat flag (Maven, Cypress) are started 3 times.
 
 ## The 3 approved examples (frozen; only the human owner changes them)

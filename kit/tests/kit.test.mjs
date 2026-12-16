@@ -544,7 +544,7 @@ test("stop hook repeats the fresh run (default 3x), so a test that fails only on
 });
 
 // Vague-word rule, examples A–C (frozen 16.12)
-test("vague story AC (no number, no quoted text) cannot be claimed by a test, whatever STATE.md says; number or quoted text passes; AC guard does not demand a test for it", () => {
+test("vague story AC (no number, no quoted text) cannot be claimed by a test, whatever STATE.md says; number or quoted text passes; the AC guard asks for a question row, not a test", () => {
   const { d, w } = cyRepo();
   const story = (l) => { w("stories/PAY-7-partial-refund.md", "AC-PAY-7-1 partial refund shown as 40 EUR\n" + l + "\n"); run(d, "git", ["add", "-A"]); run(d, "git", ["commit", "-qm", "story"]); };
   const feat = (id) => w("cypress/e2e/refunds/partial-refund.feature", FEATURE + `\n  @${id} @ui\n  Scenario: told\n    Given a paid order of 7 EUR\n`);
@@ -553,10 +553,13 @@ test("vague story AC (no number, no quoted text) cannot be claimed by a test, wh
   w(".work/STATE.md", "# STATE\n| AC | Risk | Example | Test | Status |\n|---|---|---|---|---|\n| AC-PAY-7-1 | H | paid 100; refund 40; shows 40 | t | done |\n| AC-PAY-7-4 | M | told within 1 s (my guess) | t | done |\nNext: none\n");
   let r = check(d);
   assert.deepEqual(r.findings.filter((f) => f.rule === "vague-ac-tested").map((f) => f.msg.match(/AC-PAY-7-\d/)[0]), ["AC-PAY-7-4"]);
-  // ... and with no test for it, the AC guard stays quiet (the human must fix the story first)
+  // ... and with no test for it, the AC guard asks for a 'question' row (never for a test)
   run(d, "git", ["checkout", "--", "cypress"]); rmSync(path.join(d, ".work"), { recursive: true });
   w("cypress/e2e/refunds/partial-refund.feature", FEATURE + "\n  @AC-PAY-7-1 @ui\n  Scenario: again\n    Given a paid order of 7 EUR\n");
+  r = check(d); assert.deepEqual(r.findings.map((f) => f.rule + " " + f.msg.slice(0, 32)), ["ac-coverage AC-PAY-7-4 is vague in the story"]);
+  w(".work/STATE.md", "# STATE\n| AC | Risk | Example | Test | Status |\n|---|---|---|---|---|\n| AC-PAY-7-1 | H | paid 100; refund 40; shows 40 | t | done |\n| AC-PAY-7-4 | M | VAGUE quickly. Proposed: toast within 2 s | | question |\n| NFR-A11Y | M | Proposed: no serious axe errors | | question |\nNext: none\n");
   r = check(d); assert.deepEqual(r.findings, []);
+  rmSync(path.join(d, ".work"), { recursive: true });
   // B: a number makes it testable
   story("AC-PAY-7-4: the message shows in the inbox within 5 seconds"); feat("AC-PAY-7-4");
   r = check(d); assert.deepEqual(rules(r).filter((x) => x === "vague-ac-tested"), []);
