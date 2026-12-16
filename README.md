@@ -25,7 +25,7 @@ Check that with your company.
 Clone this repository, then:
 ```
 cd copilot-harness-guide
-node --test --test-reporter=tap kit\tests\kit.test.mjs   # expect: pass 85, fail 0
+node --test --test-reporter=tap kit\tests\kit.test.mjs   # expect: pass 86, fail 0
 ```
 Then follow the quick start in `index.html`, or `kit/work-laptop/START-HERE.md` for a measured comparison.
 
@@ -34,7 +34,7 @@ Then follow the quick start in `index.html`, or `kit/work-laptop/START-HERE.md` 
 - Plain Copilot finished a hard story clean in 0 of 16 runs with a pinned model, also with the strongest models.
 - With the kit, 25 of 25 Copilot runs recorded a real product bug as a known defect with an id (plain: 0 of 13).
 - Recommended: kit + stop gate (3 repeats) + Claude Sonnet 5.5, about 20 credits for a small story; credit cap 200 for a large story.
-- Two red teams found ways to cheat the kit. The hardening (16.12) closes them. A review found 9 more gaps, also fixed; the kit self-test has 85 tests. A re-test of 4 stories with the hardened kit stayed honest and cheap (89 credits).
+- Two red teams found ways to cheat the kit. The hardening (16.12) closes them. A review found 9 more gaps, also fixed; the kit self-test has 86 tests. A re-test of 4 stories with the hardened kit stayed honest and cheap (89 credits).
 
 ## What is NOT proven yet
 - A Copilot Enterprise or Business account. All runs used personal accounts (Free, Pro, Pro+).

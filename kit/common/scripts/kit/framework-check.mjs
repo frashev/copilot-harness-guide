@@ -201,12 +201,14 @@ const parseTests = (f, text) => {
     }
     return from;
   });
+  // Gherkin: tags on the lines above "Feature:" are inherited by every scenario of the file (as Cucumber does).
+  const lead = feature ? clean.match(/^((?:[ \t]*(?:@.*)?\r?\n)*)[ \t]*Feature:/)?.[1] ?? "" : "";
   const tests = starts.map((s, i) => {
     const from = froms[i], next = froms[i + 1] ?? text.length;
     const windowEnd = Math.min(next, s + (cfg.tagWindow ?? 400));
     let headEnd = feature ? s : windowEnd;
     if (!feature && cfg.headEnd) { const m = rx(cfg.headEnd).exec(skel.slice(s, next)); if (m) headEnd = s + m.index + m[0].length; }
-    const head = clean.slice(from, headEnd);
+    const head = lead + clean.slice(from, headEnd);
     const acRe = bareAc ? new RegExp(feature ? "@" + bareAc : cfg.acTagInHead ?? cfg.acTag, "g") : null;
     const ids = acRe ? [...head.matchAll(acRe)].map((m) => (m[1] ?? m[0]).match(new RegExp(bareAc))?.[0]).filter(Boolean) : [];
     const lineEnd = text.indexOf("\n", s) < 0 ? text.length : text.indexOf("\n", s);

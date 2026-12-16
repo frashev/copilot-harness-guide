@@ -412,12 +412,12 @@ function cyRepo() {
 test("A. Cypress+Cucumber: Scenario without AC tag, cy.wait(ms) and raw selectors in steps are rejected; page objects may use cy.get", () => {
   const { d, w } = cyRepo();
   assert.equal(check(d).code, 0, JSON.stringify(check(d).findings));
-  w("cypress/e2e/refunds/partial-refund.feature", FEATURE.replace(/^@AC-PAY-7-1 @ui\n/, "") + "\n  @ui\n  Scenario: no tag\n    Given a paid order of 5 EUR\n");
+  w("cypress/e2e/refunds/untagged.feature", "Feature: Untagged\n\n  @ui\n  Scenario: no tag\n    Given a paid order of 5 EUR\n");
   w("cypress/support/step_definitions/refunds.steps.ts", readFileSync(path.join(d, "cypress/support/step_definitions/refunds.steps.ts"), "utf8") + `When("the clerk refunds {int} EUR", (n: number) => { cy.wait(5000); cy.get(".btn-primary").click(); });\n`);
   w("cypress/pages/order.page.ts", `export const orderPage = { openPaidOrder(n: number) { cy.get("[data-test=order]").should("contain", n); }, refund() { cy.get("[data-test=refund]").click(); } };\n`);
   const r = check(d);
   assert.deepEqual(r.findings.map((f) => `${f.rule} ${f.file}`).sort(), [
-    "ac-tag cypress/e2e/refunds/partial-refund.feature:10",
+    "ac-tag cypress/e2e/refunds/untagged.feature:4",
     "raw-selector cypress/support/step_definitions/refunds.steps.ts:4",
     "sleep cypress/support/step_definitions/refunds.steps.ts:4",
   ]);
