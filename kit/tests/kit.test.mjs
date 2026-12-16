@@ -606,3 +606,42 @@ test("known defect in Cucumber: tagged scenario is left out of the must-pass run
   r = check(d, "--run"); assert.deepEqual(rules(r), ["known-defect-passes"]);
   rmSync(d, { recursive: true, force: true });
 });
+
+// ---------- Found with real Maven on Windows (16.12) ----------
+test("Java: an amount passed after an id variable is not 'hard-coded id'; an assigned id still is", () => {
+  const { d, w } = javaRepo();
+  const add = (body) => w("src/test/java/lab/tests/RefundTest.java", JTEST.replace(/}\n$/, `
+    @Tag("AC-LAB-42-2")
+    @Test
+    void repeatReturnsSameRefund() {
+${body}
+    }
+}
+`));
+  add(`        client.refund(paymentId, 2500, key).then().statusCode(202).body("id", equalTo(first));`);
+  assert.deepEqual(rules(check(d)), []);
+  add(`        long accountId = 48213L;\n        client.refundFor(accountId).then().statusCode(202).body("id", equalTo(first));`);
+  assert.deepEqual(rules(check(d)), ["hard-data"]);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("Fresh run through a shell: an argument with a space (tag filter 'not @known-defect') reaches the runner as ONE argument", () => {
+  const { d, w } = javaRepo();
+  const cfg = JSON.parse(readFileSync(path.join(d, "kit.config.json"), "utf8"));
+  cfg.testCommand = [process.execPath, "fake-args.cjs", "-Dtest={specs,}"];   // not literally "node" -> started through a shell, like mvn
+  w("kit.config.json", JSON.stringify(cfg, null, 2));
+  w("fake-args.cjs", `require("fs").writeFileSync(".fake-args", JSON.stringify(process.argv.slice(2))); console.log("Tests run: 1, Failures: 0, Errors: 0, Skipped: 0");`);
+  run(d, "git", ["add", "-A"]); run(d, "git", ["commit", "-qm", "runner"]);
+  w("src/test/java/lab/tests/RefundTest.java", JTEST.replace(/}\n$/, `
+    @Tag("AC-LAB-42-2")
+    @Test
+    void second() {
+        assertThat(client.refund(payment, key, 5000).statusCode()).isEqualTo(202);
+    }
+}
+`));
+  check(d, "--run");
+  const args = JSON.parse(readFileSync(path.join(d, ".fake-args"), "utf8"));
+  assert.ok(args.includes("-Dcucumber.filter.tags=not @known-defect"), JSON.stringify(args));
+  rmSync(d, { recursive: true, force: true });
+});
