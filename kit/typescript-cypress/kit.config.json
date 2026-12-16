@@ -20,14 +20,18 @@
     "scripts/kit/",
     ".github/hooks/",
     "kit.config.json",
-    "cypress.config.ts",
+    "cypress.config.",
+    "cypress/support/e2e.",
+    "cypress.env.json",
+    ".cypress-cucumber-preprocessorrc",
     "package.json",
     "tsconfig.json",
+    ".gitignore",
     "azure-pipelines.yml",
     "app/",
     "src/"
   ],
-  "testStart": "^[ \\t]*Scenario( Outline)?:",
+  "testStart": "^[ \\t]*(Scenario( Outline| Template)?|Example):",
   "tagLinesAbove": "^\\s*(@|#)",
   "tagWindow": 300,
   "acTag": "@AC-[A-Z]+-\\d+-\\d+",
@@ -77,6 +81,17 @@
       "why": "hard-coded id from a shared environment. Create the data in the test (builder or API) and use what it returns."
     }
   ],
+  "forbiddenInCode": [
+    {
+      "id": "swallow-failure",
+      "re": "\\.on\\(\\s*[\"'`]fail[\"'`]",
+      "why": "a Cypress 'fail' handler can swallow test failures. Not in test code: a red test must stay red."
+    }
+  ],
+  "noAssert": {
+    "checks": "\\.should\\(|\\.and\\(\\s*[\"'`]"
+  },
+  "thenStart": "\\bThen\\(",
   "helperInSpec": [
     "^(export\\s+)?(async\\s+)?function\\s+\\w+",
     "^(export\\s+)?const\\s+\\w+\\s*=\\s*(async\\s*)?(\\([^)]*\\)|\\w+)\\s*=>",
@@ -115,6 +130,7 @@
     "onlyArgs": [
       "--expose",
       "tags=@known-defect,omitFiltered=true"
-    ]
+    ],
+    "crashRegex": "Step implementation missing|Multiple matching step definitions|ReferenceError|TypeError|SyntaxError|CypressError|Cannot find module|Webpack Compilation Error"
   }
 }

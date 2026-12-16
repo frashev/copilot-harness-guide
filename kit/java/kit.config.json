@@ -20,14 +20,25 @@
     ".github/hooks/",
     "kit.config.json",
     "pom.xml",
+    ".mvn/",
+    "mvnw",
     "build.gradle",
+    "settings.gradle",
+    "gradle.properties",
+    "src/test/resources/junit-platform.properties",
+    "src/test/resources/META-INF/services/",
+    "src/test/resources/cucumber.properties",
+    ".gitignore",
     "azure-pipelines.yml",
     "src/main/"
   ],
-  "testStart": "(@Test\\b|^[ \\t]*Scenario( Outline)?:)",
+  "testStart": "(@(Test|ParameterizedTest|RepeatedTest|TestFactory)\\b|^[ \\t]*(Scenario( Outline| Template)?|Example):)",
   "tagWindow": 300,
   "tagLinesAbove": "^\\s*(@|//|\\}\\))",
+  "headEnd": "\\)\\s*(?:throws\\s+[\\w.,\\s]+?)?\\s*\\{",
+  "testName": "\\s(\\w+)\\s*\\(",
   "acTag": "AC-[A-Z]+-\\d+-\\d+",
+  "acTagInHead": "@Tag\\(\\s*\"(AC-[A-Z]+-\\d+-\\d+)\"\\s*\\)|groups\\s*=\\s*[{\\s\"]*[^)]*?(AC-[A-Z]+-\\d+-\\d+)",
   "typeTag": null,
   "fileTagBlock": "^\\s*@AC-[A-Z]+-\\d+-\\d+.*\\n\\s*Feature:",
   "knownDefectStart": "@known-defect|@Tag\\(\"known-defect\"\\)",
@@ -68,6 +79,18 @@
       "why": "hard-coded id from a shared environment. Create the data in the test (builder or API) and use what it returns."
     }
   ],
+  "forbiddenInCode": [
+    {
+      "id": "swallow-failure",
+      "re": "implements\\s+[\\w\\s,.<>]*\\b(TestExecutionExceptionHandler|InvocationInterceptor)\\b",
+      "why": "this class can swallow test failures (exception handler / interceptor). Not in test code: a red test must stay red."
+    }
+  ],
+  "noAssert": {
+    "checks": "\\.statusCode\\(\\s*[^)\\s]|\\.body\\(|\\.andExpect\\(|\\bfail\\(",
+    "weakMatchers": "^(toBeTruthy|toBeDefined)$"
+  },
+  "thenStart": "@Then\\(",
   "helperInSpec": [
     "^\\s+private\\s+(static\\s+)?[\\w<>\\[\\], ]+\\s+\\w+\\([^)]*\\)\\s*(throws [\\w, ]+)?\\{"
   ],
@@ -96,7 +119,7 @@
   },
   "statusOnly": {
     "status": "statusCode\\(\\s*2(?!04)\\d\\d\\s*\\)|(?:statusCode|getStatusCode)\\(\\)\\)\\s*\\.isEqualTo\\(\\s*2(?!04)\\d\\d",
-    "body": "\\.body\\(|JsonSchema|jsonPath\\(|\\.as\\(|extract\\(\\)|getBody|\\.path\\("
+    "body": "\\.body\\(|JsonSchema|jsonPath\\(|\\.as\\(|getBody|\\.path\\("
   },
   "knownDefectAnnotation": "known-defect:\\s*[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\\d+",
   "knownDefect": {
@@ -108,6 +131,7 @@
     "onlyArgs": [
       "-Dgroups=known-defect",
       "-Dcucumber.filter.tags=@known-defect"
-    ]
+    ],
+    "crashRegex": "UndefinedStepException|PendingException|AmbiguousStepDefinitionsException"
   }
 }
