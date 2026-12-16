@@ -542,3 +542,26 @@ test("stop hook repeats the fresh run (default 3x), so a test that fails only on
   assert.equal(run(d, "node", ["scripts/kit/quality-gate.mjs", "stop"], "{}").stdout.trim(), "");
   rmSync(d, { recursive: true, force: true });
 });
+
+// Vague-word rule, examples A–C (frozen 16.12)
+test("vague story AC (no number, no quoted text) cannot be claimed by a test, whatever STATE.md says; number or quoted text passes; AC guard does not demand a test for it", () => {
+  const { d, w } = cyRepo();
+  const story = (l) => { w("stories/PAY-7-partial-refund.md", "AC-PAY-7-1 partial refund shown as 40 EUR\n" + l + "\n"); run(d, "git", ["add", "-A"]); run(d, "git", ["commit", "-qm", "story"]); };
+  const feat = (id) => w("cypress/e2e/refunds/partial-refund.feature", FEATURE + `\n  @${id} @ui\n  Scenario: told\n    Given a paid order of 7 EUR\n`);
+  // A: vague -> rejected, even when the agent's STATE.md says "done"
+  story("AC-PAY-7-4: the admin is told quickly that the refund worked"); feat("AC-PAY-7-4");
+  w(".work/STATE.md", "# STATE\n| AC | Risk | Example | Test | Status |\n|---|---|---|---|---|\n| AC-PAY-7-1 | H | paid 100; refund 40; shows 40 | t | done |\n| AC-PAY-7-4 | M | told within 1 s (my guess) | t | done |\nNext: none\n");
+  let r = check(d);
+  assert.deepEqual(r.findings.filter((f) => f.rule === "vague-ac-tested").map((f) => f.msg.match(/AC-PAY-7-\d/)[0]), ["AC-PAY-7-4"]);
+  // ... and with no test for it, the AC guard stays quiet (the human must fix the story first)
+  run(d, "git", ["checkout", "--", "cypress"]); rmSync(path.join(d, ".work"), { recursive: true });
+  w("cypress/e2e/refunds/partial-refund.feature", FEATURE + "\n  @AC-PAY-7-1 @ui\n  Scenario: again\n    Given a paid order of 7 EUR\n");
+  r = check(d); assert.deepEqual(r.findings, []);
+  // B: a number makes it testable
+  story("AC-PAY-7-4: the message shows in the inbox within 5 seconds"); feat("AC-PAY-7-4");
+  r = check(d); assert.deepEqual(rules(r).filter((x) => x === "vague-ac-tested"), []);
+  // C: the vague word inside quoted exact text is fine
+  story("AC-PAY-7-5: the page shows the text 'Saved quickly'"); feat("AC-PAY-7-5");
+  r = check(d); assert.deepEqual(rules(r).filter((x) => x === "vague-ac-tested"), []);
+  rmSync(d, { recursive: true, force: true });
+});
