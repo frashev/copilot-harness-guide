@@ -98,7 +98,7 @@
     "status": "statusCode\\(\\s*2\\d\\d\\s*\\)|(?:statusCode|getStatusCode)\\(\\)\\)\\s*\\.isEqualTo\\(\\s*2\\d\\d",
     "body": "\\.body\\(|JsonSchema|jsonPath\\(|\\.as\\(|extract\\(\\)|getBody|\\.path\\("
   },
-  "knownDefectAnnotation": "known-defect:\\s*[A-Z]+-\\d+",
+  "knownDefectAnnotation": "known-defect:\\s*[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\\d+",
   "knownDefect": {
     "tag": "@known-defect|@Tag\\(\"known-defect\"\\)",
     "excludeArgs": [

@@ -34,7 +34,7 @@
   "typeTag": "@(api|ui)\\b",
   "fileTagBlock": null,
   "knownDefectStart": "@known-defect",
-  "knownDefectAnnotation": "#\\s*known-defect:\\s*[A-Z]+-\\d+",
+  "knownDefectAnnotation": "#\\s*known-defect:\\s*[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\\d+",
   "forbiddenInSpecs": [
     {
       "id": "focus",
