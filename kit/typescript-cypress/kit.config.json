@@ -105,14 +105,15 @@
     "failed": "Failing:\\s+(\\d+)",
     "skipped": "(?:Pending|Skipped):\\s+(\\d+)"
   },
+  "knownDefectNote": "Cypress 16+ passes values with --expose (checked with Cypress 16.5 + preprocessor 28). On Cypress 15 or older use --env in both lists.",
   "knownDefect": {
     "tag": "@known-defect",
     "excludeArgs": [
-      "--env",
+      "--expose",
       "tags=not @known-defect,omitFiltered=true"
     ],
     "onlyArgs": [
-      "--env",
+      "--expose",
       "tags=@known-defect,omitFiltered=true"
     ]
   }

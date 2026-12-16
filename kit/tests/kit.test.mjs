@@ -368,7 +368,7 @@ test("AC guard (built in, no trace script): every story AC needs a tagged test, 
 const FAKE_CY = `const fs = require("fs"); const a = process.argv; const specs = a[a.indexOf("--spec") + 1].split(",");
 fs.appendFileSync(".cy-calls.txt", specs.join(",") + "\\n");
 const fail = fs.existsSync(".fake-result") && fs.readFileSync(".fake-result", "utf8").includes("fail");
-const env = a.includes("--env") ? a[a.indexOf("--env") + 1] : ""; const kd = fs.existsSync(".fake-kd") ? fs.readFileSync(".fake-kd", "utf8").trim() : "";
+const ei = Math.max(a.indexOf("--env"), a.indexOf("--expose")); const env = ei > 0 ? a[ei + 1] : ""; const kd = fs.existsSync(".fake-kd") ? fs.readFileSync(".fake-kd", "utf8").trim() : "";
 if (kd) { // one scenario is a known product defect: it fails unless it is filtered out
   const only = /tags=@known-defect/.test(env), without = /tags=not @known-defect/.test(env) && /omitFiltered=true/.test(env);
   const tagged = fs.readFileSync(specs[0], "utf8").includes("@known-defect");
