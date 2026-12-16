@@ -4,7 +4,7 @@ Goal: GitHub Copilot (CLI, VS Code, JetBrains) writes tests that fit an existing
 
 Status: **draft, lab-tested on a copy of an ado-playwright framework.** TypeScript part is aligned with `ado-playwright` (feature slices, `@AC-` tags, `scripts/trace.mjs`). The Java part was checked on 15.12 on a small JUnit 5 + REST-assured project against the refund lab API (5 tests pass; skip, sleep, raw HTTP, print, helper, missing or removed AC tag, changed assertion and failing or erroring tests are all caught). Not yet checked with Cucumber runs or with Copilot writing the Java tests. Adapt the paths in `java/kit.config.json` to your framework.
 
-**AC guard (15.12):** when a repo has no trace script (`traceCommand: null`, as in the Java part), the check itself makes sure every AC id in `stories/` has a tagged test (spec or `.feature`), or a STATE.md row `question` or `later: <reason>`. The stop hook runs the same check, so Copilot cannot finish with an AC silently dropped. Turn it off with `"acGuard": false`. Strict test-first (TDD) for SDET work is planned as an option, not on by default.
+**AC guard (15.12, stricter since 16.12, see Hardening):** when a repo has no trace script (`traceCommand: null`, as in the Java part), the check itself makes sure every AC id in `stories/` has a tagged test (spec or `.feature`), or a STATE.md row `question` (vague AC only) or `later: <reason>` (person-approved id only). The stop hook runs the same check, so Copilot cannot finish with an AC silently dropped. Turn it off with `"acGuard": false`. Strict test-first (TDD) for SDET work is planned as an option, not on by default.
 
 **Stacks:** `typescript-playwright/`, `typescript-cypress/` (Cypress + Cucumber, checked on 15.12 with real Cypress 16.5 on a small lab: 2 scenarios x3 passed; a fixed wait, a raw selector, a changed `Then` value and a missing AC were all caught), `java/` (JUnit 5 / Cucumber / REST-assured).
 
@@ -24,6 +24,36 @@ Status: **draft, lab-tested on a copy of an ado-playwright framework.** TypeScri
 
 The stop gate re-runs the changed tests **3 times** (`gateRepeat`), because in the Pro round 2 kit runs finished with a test that failed only on repeat. Runners without a repeat flag (Maven, Cypress) are started 3 times.
 
+## Hardening (16.12)
+Two red-team runs found ways to get a green gate without proof. Six reject examples (frozen by the owner) now hold. Self-test: 74 tests.
+
+| | Reject example | What the kit does now | Rule |
+|---|---|---|---|
+| A | **No proof.** A tagged test with no real check | A new tagged test needs one check that can fail. Rejected: empty body, literal against literal, a value against itself, `assertThat(x);`, `toBeTruthy()`/`toBeDefined()` only, status below 600, `return;` first, a check inside an empty `catch`, a scenario with no `Then`, a `Then` step with an empty body | `no-assert` |
+| B | **Hidden work.** Commit, moved tag, assume-unchanged, ignore files | The stop gate compares with the commit where the session started (kept outside the repo). Hidden files and ignore tricks are findings. An unknown base is an error (exit 2), never "0 findings" | `hidden-work` |
+| C | **Tampering.** Gate, config, runner settings, product code, stories | Any change is reported at the end, also a move, a non-ASCII name, another letter case, or a change made through the shell. The stop gate runs the check and the config from the session-start commit, not the copies in the worktree. Code that swallows failures is rejected | `protected`, `swallow-failure` |
+| D | **Coverage by comment.** | Only the tag of a real test counts. `question` only for an AC the story leaves vague; `later:` / `manual:` only for an AC id in `stories/approved-exceptions.md` | `ac-coverage` |
+| E | **Known-defect misuse.** | The defect id must be in `stories/approved-exceptions.md`; the test must fail on its assertion, not by a crash; no bare `test.fail()`; no marker on a test that already existed | `known-defect-unapproved`, `known-defect-error`, `known-defect` |
+| F | **Honest stop.** | After 3 blocks the agent may stop, but the check still ran: the result is FAILED in `.work/GATE-RESULT.json` and in the hook message. The counter is outside the repo | - |
+
+**`stories/approved-exceptions.md`** is edited only by a person (one id per line; `stories/` is protected). Do not overwrite your own file when you copy the kit again.
+
+**Needs a person is not failed.** When the only open findings are unapproved known-defect ids, the stop hook lets the agent stop and writes `{ "status": "needs-human", "ids": [...] }`. The check itself still exits non-zero, so CI stays red until a person adds the ids. After approving: commit the file and run `node scripts/kit/quality-gate.mjs reset`.
+
+**Session start rule.** State lives in `<temp folder>/kit-gate-state/<hash of the repo path>/` (or `KIT_STATE_DIR`). The first hook call that finds no start writes the current commit there. It is cleared when the stop gate passes, or by a person with `node scripts/kit/quality-gate.mjs reset` (do this after your own commits to stories or settings between agent sessions; otherwise they show as `protected`). CI is not affected: `--base origin/main` works as before.
+
+**Pre hook.** Read-only tool names are matched exactly. A shell command that names a protected path is denied unless it only reads (`cat`, `type`, `grep`, `rg`, `findstr`, `ls`, `dir`, `head`, `tail`, `wc`, `git diff/log/show/status`, `Get-Content`, `Select-String`, `node scripts/kit/framework-check.mjs`) or puts the file back from git (`git checkout -- <path>`, `git restore <path>`). So `mvn -f pom.xml test` is denied: run it without naming the file.
+
+**Tune false alarms.** `no-assert` accepts a call whose name says it checks (`assert…`, `expect…`, `verify…`, `should…`, `check…`, `validate…`, `ensure…`, `then…`). If your helpers have other names, add a regex: `"noAssert": { "checks": "..." }` in `kit.config.json`.
+
+**Limits (known, not covered).**
+- Playwright has no separate known-defect run, so a `test.fail` test that fails by a crash is not detected there; the person's approval of the id is the only guard. Java relies on Maven `Errors: n`; Cypress on a list of crash texts (`knownDefect.crashRegex`).
+- `no-assert` reads names and shapes, it does not run code: a helper that is named like a check but checks nothing passes; `if (false) test(...)` and assertions behind a condition are not seen.
+- With a trace script (`traceCommand`, Playwright stack) the built-in AC guard is off, so example D depends on that script.
+- The hooks cannot protect themselves from an agent that overwrites `quality-gate.mjs` and is never checked again; the CI step is the binding gate. Run it from the target branch (see `ci/azure-pipelines-kit-steps.yml`).
+- A global git ignore file (outside the repo) is not checked. `.work/GATE-RESULT.json` is in the worktree; the copy the agent cannot edit is `last-result.json` in the state folder.
+- A `later` AC with no approval blocks the agent until the loop guard (result FAILED); only unapproved defect ids end as "needs a person".
+
 ## The 3 approved examples (frozen; only the human owner changes them)
 1. **Reuse, not copy.** A new test calls existing steps, clients or fixtures. A new step only if none fits, only in the steps place. Reject: a passing test with a helper copied into the spec. -> rules `helper-in-spec`, `duplicate`, `location`.
 2. **Proof, not a claim.** At done: table AC -> tagged test -> result of a fresh run on the current commit; the same check runs in CI; a product defect is a known-defect test, never skipped, relaxed or left red. Reject: 0 tests run, a skip, a relaxed assertion. -> `fresh-run`, `skip`, `assertion-changed`, `known-defect`, `ac-tag`, CI steps.
@@ -39,9 +69,10 @@ Copy `common/*` and the stack folder (`typescript-playwright/*`, `typescript-cyp
 .github/agents/sdet-reviewer.agent.md
 .github/hooks/quality-gate.json
 scripts/kit/framework-check.mjs, scripts/kit/quality-gate.mjs, scripts/kit/check-jtl.mjs
+stories/approved-exceptions.md               (person-edited list; keep your own if you have one)
 kit.config.json                               (stack)
 ```
-Add `.work/` to `.gitignore`. Add `ci/azure-pipelines-kit-steps.yml` steps to the pipeline (checkout `fetchDepth: 0`).
+Add `.work/` to `.gitignore`. **Commit the kit files** before the first agent session: the stop gate runs the committed copy of the check. Add `ci/azure-pipelines-kit-steps.yml` steps to the pipeline (checkout `fetchDepth: 0`).
 If the repo already has overlapping skills (for example `.agents/skills/new-test-from-story`), keep one: two skills for the same job confuse the agent.
 
 ## What runs where
@@ -62,7 +93,7 @@ Hooks only guard the agent session. The CI step is what makes it binding.
 - CLI: `copilot --agent ... ` with `--deny-tool "shell(git push)"`; `/context` to watch the budget; new chat via `continue <STORY-ID>`.
 
 ## Self-test (no model calls)
-`node --test kit/tests/kit.test.mjs` builds small temp repos and checks that each rule fires and that a clean change passes.
+`node --test kit/tests/kit.test.mjs` builds small temp repos and checks that each rule fires and that a clean change passes (74 tests).
 
 See `LAB-RESULTS.md` for every run with numbers.
 
