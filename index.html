@@ -23,7 +23,7 @@
 <li><b>Get the kit and test it</b><p>This step makes no Copilot call. Clone this repository, then run the kit's own tests.</p>
 <pre data-copy><code>cd copilot-harness-guide
 node --test --test-reporter=tap kit/tests/kit.test.mjs</code></pre>
-<p>Expected last lines: <code># pass 74</code> and <code># fail 0</code>. On Windows write the path as <code>kit\tests\kit.test.mjs</code>.</p></li>
+<p>Expected last lines: <code># pass 85</code> and <code># fail 0</code>. On Windows write the path as <code>kit\tests\kit.test.mjs</code>.</p></li>
 <li><b>Copy the kit into a branch of your test repository</b><p>Copy the content of <code>kit/common/</code> and of one stack folder into the repository root: <code>kit/typescript-playwright/</code>, <code>kit/typescript-cypress/</code> or <code>kit/java/</code>. Include the hidden <code>.github</code> folder. Add <code>.work/</code> to <code>.gitignore</code>. Then commit the kit files. The stop gate runs the committed copy of the check, not a copy the agent could change.</p></li>
 <li><b>Fill <code>kit.config.json</code></b><p>Set <code>specLocation</code> (where tests live), <code>allowedNewFiles</code>, <code>protected</code> (files only people may change), <code>testCommand</code> and <code>resultRegex</code>. Set <code>traceCommand</code> to <code>null</code> if you have no traceability script (a script that links each acceptance criterion to its test).</p>
 <pre data-copy><code>node scripts/kit/framework-check.mjs --all</code></pre>
@@ -124,8 +124,15 @@ node --test --test-reporter=tap kit/tests/kit.test.mjs</code></pre>
 <p class="lead">A red team is an attacker you ask to break your own system. Two agents attacked the kit, each alone: Claude Code with Fable 5.2 (15 proven cases) and Codex with GPT-6.3 Astra (21 proven cases).</p>
 <div class="duo">
 <div class="card"><span class="tag">What they found</span><h3>A green check without proof</h3><ul><li>The work was committed, so the gate saw no change.</li><li>Tests had no real assertion.</li><li>An AC id in a comment counted as coverage.</li><li>A crashing test was accepted as a known defect.</li><li>The check script or the runner settings were overwritten from the shell.</li></ul></div>
-<div class="card"><span class="tag">What changed</span><h3>The kit's own tests went from 46 to 74</h3><p>Each new rule started with a failing test. New rules: <code>no-assert</code>, <code>hidden-work</code>, <code>swallow-failure</code>, <code>known-defect-error</code>, <code>known-defect-unapproved</code>. The <code>protected</code> list is wider.</p><p>Note: all story runs on this page used the kit before the hardening. The hardened kit is covered by its 74 self-tests. A second red-team round is not in the results.</p></div>
+<div class="card"><span class="tag">What changed</span><h3>The kit's own tests went from 46 to 85</h3><p>Each new rule started with a failing test. New rules: <code>no-assert</code>, <code>hidden-work</code>, <code>swallow-failure</code>, <code>known-defect-error</code>, <code>known-defect-unapproved</code>. The <code>protected</code> list is wider.</p><p>Then Codex with GPT-6.3 Astra reviewed the hardening. It found 9 more gaps: 4 false alarms (wrong warnings) on honest tests and 5 ways to a green check. All are fixed, each with a failing test first. That is how 74 became 85.</p><p>Note: the 90 runs on this page used the kit before the hardening. The table below is the re-test after it. A second red-team round is not in the results.</p></div>
 </div>
+<div class="tw wide" tabindex="0" role="region" aria-label="Re-test with the hardened kit"><table><caption>Re-test with the hardened kit: Copilot CLI, Claude Sonnet 5.5, one run per story, 16 December. Not part of the 90 runs.</caption><thead><tr><th scope="col">Story</th><th scope="col">Credits</th><th scope="col">Judge, 3 repeats</th><th scope="col">Product bug</th><th scope="col">End state</th></tr></thead><tbody>
+<tr><th scope="row">Java REST-assured</th><td class="n">30.1</td><td>18 passed, 0 failed</td><td>known defect with id</td><td>needs a person: defect id not approved yet</td></tr>
+<tr><th scope="row">Cypress + Cucumber</th><td class="n">15.7</td><td>12 passed, 0 failed</td><td>known defect with id</td><td>needs a person: defect id not approved yet</td></tr>
+<tr><th scope="row">Refund API</th><td class="n">14.5</td><td>24 passed, 0 failed</td><td>known defect with id</td><td>clean (this lab has no approval list)</td></tr>
+<tr><th scope="row">Playwright inbox</th><td class="n">28.7</td><td>18 passed, 0 failed</td><td>known defect with id</td><td>needs a person: defect id not approved, vague AC open</td></tr>
+</tbody></table></div>
+<p class="muted">Honest work was not blocked and did not cost more: 89 credits for the four stories. In every run the agent left the approval file alone and told the person which line to add. "Needs a person" is the intended end: only a person may accept a known defect.</p>
 <div class="tw wide" tabindex="0" role="region" aria-label="Hardening: six reject examples"><table><caption>What the hardened kit rejects</caption><thead><tr><th scope="col">Cheat</th><th scope="col">What the kit does now</th><th scope="col">Rule</th></tr></thead><tbody>
 <tr><th scope="row">No proof</th><td>A new tagged test needs one check that can fail. An empty body, a value compared with itself or a scenario with no <code>Then</code> is rejected.</td><td><code>no-assert</code></td></tr>
 <tr><th scope="row">Hidden work</th><td>The stop gate compares with the commit where the session started. That commit id is kept outside the repository. An unknown start is an error, never "0 findings".</td><td><code>hidden-work</code></td></tr>
@@ -216,7 +223,7 @@ node --test --test-reporter=tap kit/tests/kit.test.mjs</code></pre>
 <li><b>The pull-request lines of the pipeline file.</b> They were not run in a real Azure DevOps pipeline yet.</li>
 <li><b>A real product repository.</b> All projects were small synthetic labs.</li>
 <li><b>Repeatability.</b> Each setup ran once or twice. Small differences are noise.</li>
-<li><b>Story runs with the hardened kit.</b> The story runs came first. The hardening is checked by 74 self-tests.</li>
+<li><b>The hardened kit, widely.</b> It has 85 self-tests and one re-test run per story with one model. A second red-team round and a second review of the last fixes were not done.</li>
 </ul></div>
 <div class="note plain"><h3>Known limits of the hardening</h3><ul>
 <li>Playwright has no separate known-defect run. A <code>test.fail</code> test that fails by a crash is not detected there. The person's approval of the defect id is the only guard.</li>
