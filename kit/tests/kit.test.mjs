@@ -745,3 +745,19 @@ test("pre hook (re-review): redirect without a space, '..' segments and Windows-
   assert.equal(pre("shell", { command: "echo ok > cypress/e2e/pay/notes.txt" }), "allow");
   rmSync(top, { recursive: true, force: true });
 });
+
+test("known-defect id may have more than one letter group (DEF-LAB-42-1), as a real run wrote it", () => {
+  const { d, w } = javaRepo();
+  w("src/test/java/lab/tests/RefundTest.java", JTEST.replace(/}\n$/, `
+    @Test
+    @Tag("AC-LAB-42-3")
+    @Tag("known-defect")
+    // known-defect: DEF-LAB-42-1 a 409 conflict still reserves the amount
+    void conflictLeavesBalance() {
+        assertThat(client.balance(payment)).isEqualTo(12500);
+    }
+}
+`));
+  assert.deepEqual(rules(check(d)), []);
+  rmSync(d, { recursive: true, force: true });
+});
