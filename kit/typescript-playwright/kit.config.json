@@ -73,7 +73,7 @@
     },
     {
       "id": "hard-data",
-      "re": "\\b[A-Za-z]*(?:Id|ID|_id|\\bid)\\b\\W{1,4}\\d{3,}",
+      "re": "\\b[A-Za-z]*(?:Id|ID|_id|\\bid)\\b[\"']?\\s*(?:=|:|\\()\\s*[\"']?\\d{3,}",
       "why": "hard-coded id from a shared environment. Create the data in the test (builder or API) and use what it returns."
     }
   ],

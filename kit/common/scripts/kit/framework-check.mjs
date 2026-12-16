@@ -17,6 +17,10 @@ if (!existsSync(cfgPath)) { console.error(`kit: ${cfgPath} not found`); process.
 const cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
 const rx = (s) => new RegExp(s);
 const sh = (cmd, args, extra = {}) => spawnSync(cmd, args, { encoding: "utf8", maxBuffer: 64 << 20, ...extra });
+// Through a shell (mvn, npx) the arguments are joined into one line: quote the ones with a space, or
+// "-Dcucumber.filter.tags=not @known-defect" arrives as two arguments and Maven reads "@known-defect" as a phase.
+const shq = (a) => (/[\s&|<>^]/.test(a) && !/^".*"$/.test(a) ? `"${a}"` : a);
+const runCmd = (c) => (c[0] === "node" ? sh(c[0], c.slice(1)) : sh(shq(c[0]), c.slice(1).map(shq), { shell: true }));
 const git = (...a) => sh("git", a).stdout ?? "";
 const lines = (s) => s.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
 const norm = (p) => p.replace(/\\/g, "/");
@@ -308,7 +312,7 @@ if ((flag("--run") || flag("--repeat")) && specs.length) {
   // A runner without a repeat option (Maven, Cypress) is started N times: flakiness shows up the same way.
   const outs = [], codes = [];
   for (let k = 0; k < (nativeRepeat ? 1 : repeat); k++) {
-    const r = sh(main[0], main.slice(1), { shell: main[0] !== "node" });
+    const r = runCmd(main);
     outs.push((r.stdout ?? "") + (r.stderr ?? "")); codes.push(r.status);
   }
   const out = outs.join("\n");
@@ -317,7 +321,7 @@ if ((flag("--run") || flag("--repeat")) && specs.length) {
   const num = (re) => outs.reduce((a, o) => a + one(o, re), 0);
   run = { passed: num(rx(cfg.resultRegex.passed)), failed: num(rx(cfg.resultRegex.failed)) + num(rx(cfg.resultRegex.errors ?? "$^")), skipped: num(rx(cfg.resultRegex.skipped)), flaky: num(rx(cfg.resultRegex.flaky ?? "$^")), exit: codes.find((c) => c !== 0) ?? 0, specs: files };
   if (kdHere) {
-    const k = sh(cmd[0], cmd.slice(1).concat(kd.onlyArgs), { shell: cmd[0] !== "node" });
+    const k = runCmd(cmd.concat(kd.onlyArgs));
     const ko = (k.stdout ?? "") + (k.stderr ?? "");
     run.knownDefect = { passed: one(ko, rx(cfg.resultRegex.passed)), failed: one(ko, rx(cfg.resultRegex.failed)) + one(ko, rx(cfg.resultRegex.errors ?? "$^")) };
     if (cfg.resultRegex.passedIsTotal) run.knownDefect.passed -= run.knownDefect.failed;
