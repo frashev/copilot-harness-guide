@@ -15,7 +15,8 @@ Read `AGENTS.md` / `README.md` and the framework guidelines first. Before use, t
 4. Assert exact expected values with AssertJ (`assertThat(x).isEqualTo(...)`). No `assertTrue(true)`, no bare `assertNotNull` as the only check.
 5. REST-assured: `given()` lives only in `*Client.java`. A test asserts the status AND the body fields or the JSON schema that the AC names (`.body("status", equalTo("REFUNDED"))`, `matchesJsonSchemaInClasspath(...)`). A success test that checks only `statusCode(200)` is rejected.
 6. Test data: builders create it per test; no ids copied from a shared environment (`accountId = 48213`), no real personal data (e-mails, IBANs). Use generated values on `example.com`.
-7. Expected results are frozen. A product defect gets the team's known-defect tag (for example `@KnownDefect("DEF-123")` or `@known-defect` + id), never `@Disabled`/`@Ignore`.
+7. Expected results are frozen. Product disagrees with the AC? Keep the expected value. Tag the test `@Tag("known-defect")` (Cucumber: `@known-defect`) and add a comment `// known-defect: DEF-123 <one line>` (Gherkin: `# known-defect: DEF-123 ...`) right under it. The check leaves these out of the must-pass run and runs them alone, where they must still fail. Never `@Disabled`/`@Ignore`.
+8. Never change product code (`src/main/`) to make a test pass. A test task reports defects; it does not fix them.
 
 ## Done means proof
 Finish only after `node scripts/kit/framework-check.mjs --run --repeat 3` is clean (it runs the changed test classes with Maven). End with `AC | test | file | fresh-run result` and a "Not checked" list.

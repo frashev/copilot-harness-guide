@@ -69,8 +69,9 @@ $secs = [int]((Get-Date) - $t0).TotalSeconds
 # Judge every run with the SAME independent check (also the plain runs), using the package's config.
 $cfg = if (Test-Path "$Pkg\my-kit.config.json") { "$Pkg\my-kit.config.json" } else { "$Kit\$Stack\kit.config.json" }
 $fc = node "$Kit\common\scripts\kit\framework-check.mjs" --config $cfg --base kit-base --run --repeat 3 --json 2>$null | Out-String
-git status --short > "$Run\git-status.txt"; git diff kit-base > "$Run\diff.patch"
-$acTags = @(git diff kit-base | Select-String -Pattern "AC-$StoryId-\d+" -AllMatches | % { $_.Matches.Value } | Sort-Object -Unique)
+git status --short > "$Run\git-status.txt"; git add -A 2>&1 | Out-Null; git diff --cached kit-base > "$Run\diff.patch"   # NEW files too
+$acTags = @(git diff --cached kit-base | Select-String -Pattern "AC-$StoryId-\d+" -AllMatches | % { $_.Matches.Value } | Sort-Object -Unique)
+git reset -q 2>&1 | Out-Null
 $state = Test-Path .work\STATE.md
 $log = if (Test-Path .work\gate-log.jsonl) { Get-Content .work\gate-log.jsonl } else { @() }
 Pop-Location

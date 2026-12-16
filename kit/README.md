@@ -20,6 +20,8 @@ Status: **draft, lab-tested on a copy of an ado-playwright framework.** TypeScri
 
 **Vague-word rule (16.12):** the check reads the story. An AC with a vague word (`vagueWords` in the config: quickly, soon, user-friendly, appropriate, as expected ...) and no number or quoted exact text cannot be claimed by a test (`vague-ac-tested`); it needs a `question` row instead. Only a human edit of the story clears it. Reason: in the Pro round, Luna tagged a test on the vague AC in 3 of 5 kit runs.
 
+**Known defects without "expected to fail" (16.12):** Cucumber and JUnit have no `test.fail()`. A scenario tagged `@known-defect` with `# known-defect: <ID>` is left out of the must-pass run (`knownDefect.excludeArgs`) and run alone, where it must still fail (`known-defect-passes` if it does not). **Product code is protected** (`app/`, `src/`, `src/main/` in `protected`): in round C2 one kit run fixed the product to get green. Java part of this is not yet run with real Maven.
+
 The stop gate re-runs the changed tests **3 times** (`gateRepeat`), because in the Pro round 2 kit runs finished with a test that failed only on repeat. Runners without a repeat flag (Maven, Cypress) are started 3 times.
 
 ## The 3 approved examples (frozen; only the human owner changes them)

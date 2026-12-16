@@ -143,7 +143,8 @@ for (const f of specs) {
     const head = text.slice(froms[i], Math.min(froms[i + 1] ?? text.length, s + (cfg.tagWindow ?? 400)));
     if (!fileLevelTag && !rx(cfg.acTag).test(head)) add(`${f}:${ln(s)}`, "ac-tag", "test has no acceptance-criterion tag. Tag it with the AC it proves.");
     if (cfg.typeTag && !fileLevelTag && !rx(cfg.typeTag).test(head)) add(`${f}:${ln(s)}`, "type-tag", `test has no type tag (${cfg.typeTag}).`);
-    if (cfg.knownDefectStart && rx(cfg.knownDefectStart).test(head.slice(0, 40))) {
+    // The marker sits at the test start (Playwright test.fail) or in the tag lines above it (Cucumber, JUnit).
+    if (cfg.knownDefectStart && rx(cfg.knownDefectStart).test(cfg.tagLinesAbove ? text.slice(froms[i], s) : head.slice(0, 40))) {
       const block = text.slice(s, starts[i + 1] ?? text.length);
       if (!rx(cfg.knownDefectAnnotation).test(block))
         add(`${f}:${ln(s)}`, "known-defect", "expected-failure test needs a known-defect annotation with a defect id.");
@@ -299,10 +300,15 @@ if ((flag("--run") || flag("--repeat")) && specs.length) {
   const nativeRepeat = cfg.testCommand.includes("{repeat}");
   const cmd = cfg.testCommand.flatMap((a) => (a === "{specs}" ? files : a === "{repeat}" ? [String(repeat)] : [a.replace("{specs,}", files.join(","))]))
     .filter((a, i, arr) => !(repeat === 1 && cfg.repeatFlag && (a === cfg.repeatFlag || arr[i - 1] === cfg.repeatFlag)));
+  // Known product defects (runners with no "expected to fail", for example Cucumber): the tagged tests are left out of
+  // the must-pass run, then run alone, where every one of them must still FAIL. A pass means: remove the tag.
+  const kd = cfg.knownDefect;
+  const kdHere = kd && runnable.some((f) => existsSync(f) && rx(kd.tag).test(readFileSync(f, "utf8")));
+  const main = kd ? cmd.concat(kd.excludeArgs) : cmd;
   // A runner without a repeat option (Maven, Cypress) is started N times: flakiness shows up the same way.
   const outs = [], codes = [];
   for (let k = 0; k < (nativeRepeat ? 1 : repeat); k++) {
-    const r = sh(cmd[0], cmd.slice(1), { shell: cmd[0] !== "node" });
+    const r = sh(main[0], main.slice(1), { shell: main[0] !== "node" });
     outs.push((r.stdout ?? "") + (r.stderr ?? "")); codes.push(r.status);
   }
   const out = outs.join("\n");
@@ -310,6 +316,14 @@ if ((flag("--run") || flag("--repeat")) && specs.length) {
   const one = (o, re) => { const all = [...o.matchAll(new RegExp(re.source, "g"))].map((m) => Number(m[1])); return cfg.resultSum ? all.reduce((a, b) => a + b, 0) : all.pop() ?? 0; };
   const num = (re) => outs.reduce((a, o) => a + one(o, re), 0);
   run = { passed: num(rx(cfg.resultRegex.passed)), failed: num(rx(cfg.resultRegex.failed)) + num(rx(cfg.resultRegex.errors ?? "$^")), skipped: num(rx(cfg.resultRegex.skipped)), flaky: num(rx(cfg.resultRegex.flaky ?? "$^")), exit: codes.find((c) => c !== 0) ?? 0, specs: files };
+  if (kdHere) {
+    const k = sh(cmd[0], cmd.slice(1).concat(kd.onlyArgs), { shell: cmd[0] !== "node" });
+    const ko = (k.stdout ?? "") + (k.stderr ?? "");
+    run.knownDefect = { passed: one(ko, rx(cfg.resultRegex.passed)), failed: one(ko, rx(cfg.resultRegex.failed)) + one(ko, rx(cfg.resultRegex.errors ?? "$^")) };
+    if (cfg.resultRegex.passedIsTotal) run.knownDefect.passed -= run.knownDefect.failed;
+    if (run.knownDefect.passed > 0 || run.knownDefect.failed === 0)
+      add("run", "known-defect-passes", `known-defect tests: passed=${run.knownDefect.passed} failed=${run.knownDefect.failed}. A known-defect test must fail while the defect is open. If the product is fixed, remove the tag; if no test ran, check the tag.`);
+  }
   if (run.exit !== 0 || run.failed || run.passed === 0 || run.skipped || run.flaky)
     add("run", "fresh-run", `fresh run: passed=${run.passed} failed=${run.failed} skipped=${run.skipped} flaky=${run.flaky} exit=${run.exit}. ${out.trim().split("\n").slice(-6).join(" / ")}`);
 }

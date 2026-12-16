@@ -21,7 +21,8 @@
     "kit.config.json",
     "pom.xml",
     "build.gradle",
-    "azure-pipelines.yml"
+    "azure-pipelines.yml",
+    "src/main/"
   ],
   "testStart": "(@Test\\b|^[ \\t]*Scenario( Outline)?:)",
   "tagWindow": 300,
@@ -29,7 +30,7 @@
   "acTag": "AC-[A-Z]+-\\d+-\\d+",
   "typeTag": null,
   "fileTagBlock": "^\\s*@AC-[A-Z]+-\\d+-\\d+.*\\n\\s*Feature:",
-  "knownDefectStart": null,
+  "knownDefectStart": "@known-defect|@Tag\\(\"known-defect\"\\)",
   "forbiddenInSpecs": [
     {
       "id": "skip",
@@ -94,5 +95,17 @@
   "statusOnly": {
     "status": "statusCode\\(\\s*2\\d\\d\\s*\\)|(?:statusCode|getStatusCode)\\(\\)\\)\\s*\\.isEqualTo\\(\\s*2\\d\\d",
     "body": "\\.body\\(|JsonSchema|jsonPath\\(|\\.as\\(|extract\\(\\)|getBody|\\.path\\("
+  },
+  "knownDefectAnnotation": "known-defect:\\s*[A-Z]+-\\d+",
+  "knownDefect": {
+    "tag": "@known-defect|@Tag\\(\"known-defect\"\\)",
+    "excludeArgs": [
+      "-DexcludedGroups=known-defect",
+      "-Dcucumber.filter.tags=not @known-defect"
+    ],
+    "onlyArgs": [
+      "-Dgroups=known-defect",
+      "-Dcucumber.filter.tags=@known-defect"
+    ]
   }
 }

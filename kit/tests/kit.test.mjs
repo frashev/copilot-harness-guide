@@ -371,7 +371,8 @@ const fail = fs.existsSync(".fake-result") && fs.readFileSync(".fake-result", "u
 const env = a.includes("--env") ? a[a.indexOf("--env") + 1] : ""; const kd = fs.existsSync(".fake-kd") ? fs.readFileSync(".fake-kd", "utf8").trim() : "";
 if (kd) { // one scenario is a known product defect: it fails unless it is filtered out
   const only = /tags=@known-defect/.test(env), without = /tags=not @known-defect/.test(env) && /omitFiltered=true/.test(env);
-  const failing = only ? (kd === "fail" ? 1 : 0) : without ? 0 : 1, passing = only ? 1 - failing : 2;
+  const tagged = fs.readFileSync(specs[0], "utf8").includes("@known-defect");
+  const failing = only ? (tagged && kd === "fail" ? 1 : 0) : without && tagged ? 0 : 1, passing = only ? (tagged ? 1 - failing : 0) : 2;
   console.log("  Running:  " + specs[0] + "\\n  │ Passing:      " + passing + " │\\n  │ Failing:      " + failing + " │\\n  │ Pending:      0 │\\n  │ Skipped:      0 │"); process.exit(failing ? 1 : 0); }
 let bad = 0; for (const s of specs) { const f = fail && s === specs[0] ? 1 : 0; bad += f;
   console.log("  Running:  " + s + "\\n  │ Tests:        2 │\\n  │ Passing:      " + (2 - f) + " │\\n  │ Failing:      " + f + " │\\n  │ Pending:      0 │\\n  │ Skipped:      0 │"); }
