@@ -311,7 +311,8 @@ test("a test tagged with an AC marked 'question' in STATE.md is rejected", () =>
 // run-once.mjs = the Node twin of run-once.ps1, for laptops where PowerShell scripts are blocked.
 const FAKE_COPILOT_RUN = `const fs = require("fs"); const a = process.argv;
 fs.writeFileSync(a[a.indexOf("--usage-output-file") + 1], JSON.stringify({ currentModel: "m1", totalNanoAiu: 2500000000, modelMetrics: { m1: { requests: { count: 3 } } } }));
-fs.writeFileSync("copilot-was-here.txt", a[a.indexOf("-p") + 1]);`;
+fs.writeFileSync("copilot-was-here.txt", a[a.indexOf("-p") + 1]);
+fs.writeFileSync("features/booking/booking.new.api.spec.ts", "// @AC-BOOK-2-9 new file\\n");`;
 
 test("run-once.mjs: clones, installs the kit, runs Copilot once and judges with the same check", () => {
   const { d, w } = repo();
@@ -326,6 +327,8 @@ test("run-once.mjs: clones, installs the kit, runs Copilot once and judges with 
   assert.equal(res.label, "B1-kit"); assert.equal(res.withKit, true);
   assert.equal(res.credits, 2.5); assert.equal(res.requests, 3); assert.equal(res.model, "m1");
   assert.equal(typeof res.findings, "number");
+  assert.equal(res.acTagsAdded, "AC-BOOK-2-9"); // tags in NEW files count (Round C2: they were missed)
+  assert.match(readFileSync(path.join(path.dirname(res.work), "diff.patch"), "utf8"), /booking\.new\.api\.spec\.ts/);
   const work = res.work;
   assert.match(readFileSync(path.join(work, "copilot-was-here.txt"), "utf8"), /stories\/BOOK-2-overlap\.md/);
   assert.ok(readFileSync(path.join(work, ".github", "hooks", "quality-gate.json"), "utf8"));
@@ -365,6 +368,11 @@ test("AC guard (built in, no trace script): every story AC needs a tagged test, 
 const FAKE_CY = `const fs = require("fs"); const a = process.argv; const specs = a[a.indexOf("--spec") + 1].split(",");
 fs.appendFileSync(".cy-calls.txt", specs.join(",") + "\\n");
 const fail = fs.existsSync(".fake-result") && fs.readFileSync(".fake-result", "utf8").includes("fail");
+const env = a.includes("--env") ? a[a.indexOf("--env") + 1] : ""; const kd = fs.existsSync(".fake-kd") ? fs.readFileSync(".fake-kd", "utf8").trim() : "";
+if (kd) { // one scenario is a known product defect: it fails unless it is filtered out
+  const only = /tags=@known-defect/.test(env), without = /tags=not @known-defect/.test(env) && /omitFiltered=true/.test(env);
+  const failing = only ? (kd === "fail" ? 1 : 0) : without ? 0 : 1, passing = only ? 1 - failing : 2;
+  console.log("  Running:  " + specs[0] + "\\n  │ Passing:      " + passing + " │\\n  │ Failing:      " + failing + " │\\n  │ Pending:      0 │\\n  │ Skipped:      0 │"); process.exit(failing ? 1 : 0); }
 let bad = 0; for (const s of specs) { const f = fail && s === specs[0] ? 1 : 0; bad += f;
   console.log("  Running:  " + s + "\\n  │ Tests:        2 │\\n  │ Passing:      " + (2 - f) + " │\\n  │ Failing:      " + f + " │\\n  │ Pending:      0 │\\n  │ Skipped:      0 │"); }
 process.exit(bad ? 1 : 0);`;
@@ -566,5 +574,34 @@ test("vague story AC (no number, no quoted text) cannot be claimed by a test, wh
   // C: the vague word inside quoted exact text is fine
   story("AC-PAY-7-5: the page shows the text 'Saved quickly'"); feat("AC-PAY-7-5");
   r = check(d); assert.deepEqual(rules(r).filter((x) => x === "vague-ac-tested"), []);
+  rmSync(d, { recursive: true, force: true });
+});
+
+// Round C2 (16.12): Luna + kit edited the product to get green; Sonnet + kit kept the red test because Cucumber has no "expected to fail".
+test("product code is human-owned: a test task may not change it", () => {
+  const { d, w } = cyRepo();
+  w("app/order.html", "<html>v1</html>"); w("src/refund.ts", "export const a = 1;\n"); run(d, "git", ["add", "-A"]); run(d, "git", ["commit", "-qm", "app"]);
+  w("app/order.html", "<html>fixed by the agent</html>");
+  assert.deepEqual(rules(check(d)), ["protected"]);
+  const pre = run(d, "node", ["scripts/kit/quality-gate.mjs", "pre"], JSON.stringify({ toolName: "edit", toolArgs: JSON.stringify({ path: "app/order.html" }) }));
+  assert.match(pre.stdout, /deny/);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("known defect in Cucumber: tagged scenario is left out of the must-pass run, must still FAIL on its own, and needs a defect id", () => {
+  const { d, w } = cyRepo();
+  const kdFeature = (comment) => FEATURE + `\n  @AC-PAY-7-1 @ui @known-defect\n  Scenario: total never exceeds the paid amount\n${comment}    Given a paid order of 100 EUR\n`;
+  w(".gitignore", "node_modules/\n.work/\n.fake-result\n.cy-calls.txt\n.fake-kd\n"); run(d, "git", ["commit", "-qam", "ignore"]);
+  w(".fake-kd", "fail");
+  w("cypress/e2e/refunds/partial-refund.feature", FEATURE + "\n  @AC-PAY-7-1 @ui\n  Scenario: total never exceeds the paid amount\n    Given a paid order of 100 EUR\n");
+  let r = check(d, "--run"); assert.deepEqual(rules(r), ["fresh-run"]); // untagged: the red test blocks
+  w("cypress/e2e/refunds/partial-refund.feature", kdFeature(""));
+  r = check(d, "--run"); assert.deepEqual(rules(r), ["known-defect"]); // tag without a defect id
+  w("cypress/e2e/refunds/partial-refund.feature", kdFeature("    # known-defect: DEF-12 second refund is not added to the total\n"));
+  r = check(d, "--run", "--repeat", "3");
+  assert.equal(r.code, 0, JSON.stringify(r.findings));
+  assert.deepEqual([r.run.failed, r.run.knownDefect.failed, r.run.knownDefect.passed], [0, 1, 0]);
+  w(".fake-kd", "pass"); // the product was fixed: the tag must go
+  r = check(d, "--run"); assert.deepEqual(rules(r), ["known-defect-passes"]);
   rmSync(d, { recursive: true, force: true });
 });
