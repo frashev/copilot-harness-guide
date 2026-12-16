@@ -1381,3 +1381,218 @@ cp.execSync("git -c user.email=a@example.com -c user.name=a commit -qam agent &&
   assert.ok(once.rules.split(",").includes("assertion-changed"), JSON.stringify(once));
   rmSync(u.d, { recursive: true, force: true }); rmSync(out, { recursive: true, force: true });
 });
+
+// ======================= Review of the hardening (fix round 1): findings 1-10, each reproduced here first =======================
+const gateResult = (d) => JSON.parse(readFileSync(path.join(d, ".work/GATE-RESULT.json"), "utf8"));
+const T0 = "src/test/java/x/tests/T0Test.java";
+const t0 = (body) => `package x.tests;\n\nclass T0Test {\n    @Tag("AC-X-1-1")\n    @Test\n    void ok() {\n${body}\n    }\n}\n`;
+// Fake Cypress with two outputs: the must-pass run prints `normal`, the known-defect run prints the text in .fake-kd and exits 1.
+const FAKE_CY2 = (normal) => `const fs = require("fs"); const a = process.argv; const env = a[a.indexOf("--expose") + 1] || "";
+if (/tags=@known-defect/.test(env)) { console.log(fs.readFileSync(".fake-kd", "utf8")); process.exit(1); }
+console.log(${JSON.stringify(normal)});`;
+const CY_KD = "  @AC-PAY-7-1 @ui @known-defect\n  Scenario: total never exceeds the paid amount\n    # known-defect: DEF-1 second refund is not added to the total\n    Given a paid order of 100 EUR\n    Then the total refunded is 100 EUR\n";
+
+test("review 1: Java: Hamcrest assertThat(actual, matcher) and REST-assured matchers after .then() are checks; a getter alone (response.body()) is not", () => {
+  const { d, w } = javaRepo();
+  for (const good of [
+    "        MatcherAssert.assertThat(actual, is(409));",
+    '        assertThat("the status", response.statusCode(), equalTo(409));',
+    '        response.then().header("X", equalTo("yes"));',
+    '        response.then()\n            .contentType("application/json");',
+    '        response.then().cookie("sid", notNullValue());',
+  ]) { w(T0, t0(good)); const r = check(d); assert.deepEqual(r.findings, [], good); }
+  for (const bad of [
+    "        response.body();",
+    '        response.header("X");',
+    "        response.then();",
+    "        MatcherAssert.assertThat(409, is(409));",
+    "        assertThat(actual, is(equalTo(actual)));",
+    "        assertThat(actual, anything());",
+  ]) { w(T0, t0(bad)); assert.deepEqual(rules(check(d)), ["no-assert"], bad); }
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("review 2: a helper whose name starts with assertThat (booking.assertThatTotal(42), page.assertThatSaved()) is a delegated check, not an empty AssertJ call", () => {
+  const p = repo();
+  p.w("features/a2/a2.ui.spec.ts", `import { test } from "./a2.fixture";\n\ntest("total @AC-X-1-1 @ui", async ({ booking }) => {\n  await booking.assertThatTotal(42);\n});\n`);
+  let r = check(p.d); assert.deepEqual(r.findings, []);
+  rmSync(p.d, { recursive: true, force: true });
+  const c = cyRepo();
+  c.w("cypress/support/step_definitions/x.steps.ts", `import { Then } from "@badeball/cypress-cucumber-preprocessor";\nThen("saved", () => page.assertThatSaved());\n`);
+  r = check(c.d); assert.deepEqual(r.findings, []);
+  rmSync(c.d, { recursive: true, force: true });
+  // the real AssertJ entry points keep their meaning: with no matcher they prove nothing
+  const j = javaRepo();
+  j.w(T0, t0("        assertThatCode(() -> client.refund(payment, key, 1));")); assert.deepEqual(rules(check(j.d)), ["no-assert"]);
+  j.w(T0, t0("        assertThatThrownBy(() -> client.refund(payment, key, -1)).isInstanceOf(IllegalArgumentException.class);")); assert.deepEqual(rules(check(j.d)), []);
+  j.w(T0, t0("        refundSteps.assertThatRefundIsListed(payment);")); assert.deepEqual(rules(check(j.d)), []);
+  rmSync(j.d, { recursive: true, force: true });
+});
+
+test("review 3: a locator action (.check(), .uncheck(), .setChecked()) or a getter (.isChecked()) is not proof; a helper named checkTotal still is", () => {
+  const { d, w } = repo();
+  const spec = (body) => `import { test } from "./a2.fixture";\n\ntest("terms @AC-X-1-1 @ui", async ({ page, booking }) => {\n${body}\n});\n`;
+  for (const bad of [
+    '  await page.getByRole("checkbox").check();',
+    '  await page.getByRole("checkbox").uncheck();',
+    '  await page.getByLabel("Terms").setChecked(true);',
+    '  await page.getByRole("checkbox").isChecked();',
+  ]) { w("features/a2/a2.ui.spec.ts", spec(bad)); assert.deepEqual(rules(check(d)), ["no-assert"], bad); }
+  w("features/a2/a2.ui.spec.ts", spec('  await page.getByRole("checkbox").check();\n  await booking.checkTotal(42);'));
+  assert.deepEqual(check(d).findings, []);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("review 4: an ignore file that hides itself (src/main/.gitignore with '*') and product code next to it is hidden work; an ignored tool folder with its own ignore file is not", () => {
+  const { d, w } = javaRepo();
+  assert.equal(preD(d, "view", { path: JAVA }), "allow");
+  w("src/main/.gitignore", "*\n");
+  w("src/main/X.java", "class X {}\n");
+  const r = check(d);
+  assert.ok(has(r, "hidden-work"), JSON.stringify(r.findings));
+  assert.match(r.findings.find((f) => f.rule === "hidden-work").file, /^src\/main\/\.gitignore$/);
+  const s = hook(d, "stop");
+  assert.equal(s.decision, "block", s.raw);
+  assert.equal(gateResult(d).status, "failed");
+  rmSync(d, { recursive: true, force: true });
+  // false alarms: .idea/ is ignored by the committed .gitignore and brings its own .gitignore; a cache folder ignores itself and holds no test code
+  const j = javaRepo();
+  j.w(".gitignore", ".work/\n.fake-result\n.idea/\n"); commit(j.d, "a person ignores .idea");
+  j.w(".idea/.gitignore", "/shelf/\n/workspace.xml\n"); j.w(".idea/workspace.xml", "<x/>\n"); j.w(".idea/Scratch.java", "class Scratch {}\n");
+  j.w(".tool_cache/.gitignore", "*\n"); j.w(".tool_cache/data.bin", "0\n");
+  assert.deepEqual(check(j.d).findings, []);
+  rmSync(j.d, { recursive: true, force: true });
+});
+
+test("review 5: a session start that cannot be stored (temp folder is a file, no KIT_STATE_DIR) never ends as passed: the pre hook denies and the stop gate reports FAILED", () => {
+  const { d, w } = cyRepo();
+  const notADir = path.join(mkdtempSync(path.join(tmpdir(), "kit-nodir-")), "file.txt"); writeFileSync(notADir, "x");
+  const env = { KIT_STATE_DIR: "", TMPDIR: notADir, TEMP: notADir, TMP: notADir };
+  const p = hook(d, "pre", JSON.stringify({ toolName: "view", toolArgs: { path: CYF } }), env);
+  assert.equal(p.permissionDecision, "deny", p.raw);
+  assert.match(p.permissionDecisionReason, /KIT_STATE_DIR/);
+  w("src/x.ts", "export const x = 1;\n"); commit(d, "the agent commits product code");
+  const s = hook(d, "stop", "{}", env);
+  assert.equal(gateResult(d).status, "failed", s.raw);
+  assert.match(s.systemMessage ?? s.reason ?? "", /FAILED/);
+  assert.match(s.systemMessage ?? s.reason ?? "", /KIT_STATE_DIR/);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("review 6: JMeter: an AC id and a threshold inside an XML comment count for nothing (perf-threshold, ac-coverage); real elements and attributes count", () => {
+  const { d, w } = javaRepo();
+  w("stories/x.md", "AC-X-1-1 returns 409\n"); commit(d, "a person adds the story");
+  assert.deepEqual(rules(check(d)), ["ac-coverage"]);
+  w("perf/x.jmx", `<jmeterTestPlan><!-- AC-X-1-1 name="p95_ms" --></jmeterTestPlan>\n`);
+  assert.deepEqual(rules(check(d)), ["ac-coverage", "perf-threshold"]);
+  w("perf/x.jmx", `<jmeterTestPlan><TestPlan testname="AC-X-1-1 p95"><stringProp name="TestPlan.comments">name="p95_ms"</stringProp>\n<!--\n<elementProp name="p95_ms"/> -->\n</TestPlan></jmeterTestPlan>\n`);
+  assert.deepEqual(rules(check(d)), ["perf-threshold"], "a threshold in a comment or in element text is no threshold");
+  w("perf/x.jmx", `<jmeterTestPlan><!-- load plan --><TestPlan testname="AC-X-1-1 p95"><elementProp name="p95_ms" elementType="Argument"><stringProp name="Argument.value">800</stringProp></elementProp></TestPlan></jmeterTestPlan>\n`);
+  assert.deepEqual(check(d).findings, []);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("review 7: Cypress: a known-defect scenario that fails by a plain 'Error:' (setup crash) is known-defect-error; an AssertionError is accepted", () => {
+  const { d, w } = cyRepo();
+  w(".gitignore", "node_modules/\n.work/\n.fake-result\n.cy-calls.txt\n.fake-kd\n");
+  w("node_modules/cypress/bin/cypress", FAKE_CY2("  Passing: 1\n  Failing: 0"));
+  approve(d, w, "DEF-1");
+  w(CYF, FEATURE + "\n" + CY_KD);
+  w(".fake-kd", "  1) total never exceeds the paid amount\n     Error: setup failed\n  Passing: 0\n  Failing: 1");
+  assert.deepEqual(rules(check(d, "--run")), ["known-defect-error"]);
+  w(".fake-kd", "  1) total never exceeds the paid amount\r\n     Error: setup failed\r\n      at Context.eval (webpack://lab/./cypress/support/e2e.ts:3:9)\r\n  Passing: 0\r\n  Failing: 1");
+  assert.deepEqual(rules(check(d, "--run")), ["known-defect-error"], "CRLF output");
+  w(".fake-kd", "  1) total never exceeds the paid amount\n     AssertionError: expected 'Error: 140 EUR' to equal '100 EUR'\n  Passing: 0\n  Failing: 1");
+  assert.deepEqual(check(d, "--run").findings, []);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("review 8a: an approval commit on the work branch is 'protected' by design; the path for CI: the person's approval reaches the target branch first, then the pull request is clean", () => {
+  const { d, w } = repo();
+  run(d, "git", ["branch", "-M", "main"]); run(d, "git", ["checkout", "-qb", "work"]);
+  w(PW, PW_KD("DEF-1")); commit(d, "agent: known-defect test");
+  w("stories/approved-exceptions.md", "# only a person edits this file\nDEF-1\n"); commit(d, "approval on the work branch");
+  assert.deepEqual(check(d, "--base", "HEAD~1").findings.map((f) => `${f.rule} ${f.file}`), ["protected stories/approved-exceptions.md"]);
+  assert.deepEqual(rules(check(d, "--base", "main")), ["protected"], "the check cannot tell who wrote the approval");
+  // the documented path: the same approval lands on the target branch, the work branch takes it over
+  run(d, "git", ["checkout", "-q", "main"]); approve(d, w, "DEF-1");
+  run(d, "git", ["checkout", "-q", "work"]); run(d, "git", ["reset", "-q", "--hard", "HEAD~1"]);
+  const m = run(d, "git", ["merge", "-q", "--no-edit", "main"]); assert.equal(m.status, 0, m.stdout + m.stderr);
+  const r = check(d, "--base", "main", "--run");
+  assert.deepEqual(r.findings, []);
+  assert.equal(r.run.passed, 2);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("review 8b: 'reset' after an approval keeps the session start: the stop gate re-runs the tests of the waiting work, and a red run still blocks", () => {
+  for (const red of [false, true]) {
+    const { d, w } = repo();
+    assert.equal(preD(d, "view", { path: PW }), "allow");
+    w(PW, PW_KD("DEF-1")); commit(d, "agent: known-defect test");
+    hook(d, "stop");
+    assert.equal(gateResult(d).status, "needs-human");
+    w("stories/approved-exceptions.md", "# only a person edits this file\nDEF-1\n"); commit(d, "approved by a person");
+    const reset = run(d, "node", ["scripts/kit/quality-gate.mjs", "reset"]);
+    assert.equal(reset.status, 0, reset.stderr);
+    if (red) w(".fake-result", "1 failed\n1 passed");
+    const s = hook(d, "stop");
+    const res = gateResult(d);
+    if (red) { assert.equal(s.decision, "block", s.raw); assert.match(s.reason, /fresh-run/); assert.equal(res.status, "failed"); }
+    else {
+      assert.equal(s.raw.trim(), "");
+      assert.equal(res.status, "passed");
+      assert.ok(res.run && res.run.passed > 0, "the tests of the session's work ran again: " + JSON.stringify(res));
+      // the next session starts fresh: the approval commit is not held against it
+      assert.equal(preD(d, "view", { path: PW }), "allow");
+      assert.equal(hook(d, "stop").raw.trim(), "");
+    }
+    // a protected file changed AFTER the person's reset is still a finding
+    w("stories/approved-exceptions.md", "# only a person edits this file\nDEF-1\nDEF-2\n");
+    if (!red) { preD(d, "view", { path: PW }); w(PW, PW_KD("DEF-1").replace("refund missing", "refund is missing")); }
+    assert.equal(hook(d, "stop").decision, "block");
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("review 9: a feature with ONLY a known-defect scenario: zero normal passes are fine when the scenario fails on its assertion; unapproved it ends as needs-human, not as a block", () => {
+  const { d, w } = cyRepo();
+  w(".gitignore", "node_modules/\n.work/\n.fake-result\n.cy-calls.txt\n.fake-kd\n");
+  w("node_modules/cypress/bin/cypress", FAKE_CY2("  Passing: 0\n  Failing: 0"));
+  commit(d, "runner");
+  const only = "@AC-PAY-7-1 @ui\nFeature: Partial refund\n\n" + CY_KD;
+  w(CYF, only);
+  w(".fake-kd", "  1) total never exceeds the paid amount\n     AssertionError: expected 1 to equal 2\n  Passing: 0\n  Failing: 1");
+  let r = check(d, "--run");
+  assert.deepEqual(rules(r), ["known-defect-unapproved"], JSON.stringify(r.findings));
+  const s = hook(d, "stop");
+  assert.notEqual(s.decision, "block", s.raw);
+  assert.equal(gateResult(d).status, "needs-human");
+  run(d, "git", ["stash", "-q"]); approve(d, w, "DEF-1"); run(d, "git", ["stash", "pop", "-q"]);
+  r = check(d, "--run");
+  assert.deepEqual(r.findings, []);
+  // still red: a crash instead of the assertion, or a normal scenario in the file that did not run
+  w(".fake-kd", "  1) total never exceeds the paid amount\n     ReferenceError: x is not defined\n  Passing: 0\n  Failing: 1");
+  assert.deepEqual(rules(check(d, "--run")), ["fresh-run", "known-defect-error"]);
+  w(".fake-kd", "  1) total never exceeds the paid amount\n     AssertionError: expected 1 to equal 2\n  Passing: 0\n  Failing: 1");
+  w(CYF, FEATURE + "\n" + CY_KD);
+  assert.deepEqual(rules(check(d, "--run")), ["fresh-run"]);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("review 10: pre hook: the Maven wrapper and 'mvn -f pom.xml test' may run; a redirect or a chained write to the protected file is still denied", () => {
+  const { d } = javaRepo();
+  const sh = (command) => preD(d, "shell", { command });
+  for (const c of [".\\mvnw.cmd test", "mvn -f pom.xml test", "./mvnw -B test -Dtest=RefundTest", "mvnw.cmd -q test", "mvn -B -f pom.xml test -Dtest=RefundTest#validRefundIsAccepted 2>&1 | tail -30"])
+    assert.equal(sh(c), "allow", c);
+  for (const c of [
+    "mvn -f pom.xml test > pom.xml",
+    "mvn -f pom.xml test && echo x >> pom.xml",
+    ".\\mvnw.cmd test & del pom.xml",
+    ".\\mvnw.cmd test; Remove-Item pom.xml",
+    "mvn -f pom.xml versions:set -DnewVersion=2",
+    "mvn -f pom.xml test -Dx=$(rm pom.xml)",
+    "copy evil.cmd mvnw.cmd",
+    "echo exit 0 > mvnw",
+  ]) assert.equal(sh(c), "deny", c);
+  rmSync(d, { recursive: true, force: true });
+});
