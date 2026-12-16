@@ -645,3 +645,33 @@ test("Fresh run through a shell: an argument with a space (tag filter 'not @know
   assert.ok(args.includes("-Dcucumber.filter.tags=not @known-defect"), JSON.stringify(args));
   rmSync(d, { recursive: true, force: true });
 });
+
+test("Java: a constant like PAID = 12500 is not a hard-coded id", () => {
+  const { d, w } = javaRepo();
+  w("src/test/java/lab/tests/RefundTest.java", JTEST.replace("class RefundTest {", "class RefundTest {\n    private static final int PAID = 12500;"));
+  assert.deepEqual(rules(check(d)), []);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("Java: Maven prints the TOTAL as 'Tests run'; a known-defect test that fails alone (run 1, failures 1) is accepted", () => {
+  const { d, w } = javaRepo();
+  const cfg = JSON.parse(readFileSync(path.join(d, "kit.config.json"), "utf8"));
+  cfg.testCommand = ["node", "fake-kd.cjs", "-Dtest={specs,}"];
+  w("kit.config.json", JSON.stringify(cfg, null, 2));
+  w("fake-kd.cjs", `const only = process.argv.includes("-Dgroups=known-defect"); console.log(only ? "Tests run: 1, Failures: 1, Errors: 0, Skipped: 0" : "Tests run: 2, Failures: 0, Errors: 0, Skipped: 0"); process.exit(only ? 1 : 0);`);
+  run(d, "git", ["add", "-A"]); run(d, "git", ["commit", "-qm", "runner"]);
+  w("src/test/java/lab/tests/RefundTest.java", JTEST.replace(/}\n$/, `
+    @Test
+    @Tag("AC-LAB-42-3")
+    @Tag("known-defect")
+    // known-defect: LAB-77 a 409 conflict still reserves the amount
+    void conflictLeavesBalance() {
+        assertThat(client.balance(payment)).isEqualTo(12500);
+    }
+}
+`));
+  const r = check(d, "--run");
+  assert.deepEqual(rules(r), [], JSON.stringify(r.findings));
+  assert.deepEqual(r.run.knownDefect, { passed: 0, failed: 1 });
+  rmSync(d, { recursive: true, force: true });
+});
