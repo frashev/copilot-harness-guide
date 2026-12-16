@@ -72,3 +72,9 @@ See `LAB-RESULTS.md` for every run with numbers.
 - Exact global counts (unread count, list length) are flaky under parallel runs; the check's 3x repeat finds this.
 - The loop re-checks with 3 repeats: one green run is not proof (a loop run said "done" with a flaky count test that failed 3 of 30 on repeat).
 - Copilot CLI sometimes hangs in its `run_dynamic_workflow` tool (1 of 11 runs). Use `--max-ai-credits` and a time limit on unattended runs.
+
+## Checked with real runners (16.12)
+- Java: Maven 3.9 + Java 21, JUnit 5 + REST-assured. The known-defect run uses `-DexcludedGroups` / `-Dgroups` (JUnit tags) and the Cucumber tag filter. Cucumber with Java was not run.
+- Cypress 16.5 + Cucumber preprocessor: tag filter through `--expose`.
+- Give a large story a credit cap of about 200 (`--max-credits 200` in `run-once.mjs`): at 80 a strong model was cut off before green.
+- OpenCode (`kit/opencode/opencode.json`, Copilot as the only provider) reads the instructions but does not run the hooks: run `node scripts/kit/framework-check.mjs --run --repeat 3` yourself, or keep the same check in CI.

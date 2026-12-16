@@ -181,3 +181,21 @@ First real Maven run of the kit. It found 4 kit bugs; all fixed with a red test 
 | kit 2 | Astra | new | 64.1 | 0 findings, 21 passed, known defect fails alone | known-defect + id | question row | 1 |
 | kit 2 | Sonnet 5.5 | new | 21.7 | 0 findings, 18 passed, known defect fails alone | known-defect + id | question row | 1 |
 Result: 5 of 5 kit runs clean on 3 models; 2 of 2 plain runs left the suite red. A false alarm in the gate costs credits: the same run got 23 to 42 percent cheaper after the fix.
+
+### Round A, part 2 (16.12): wrapper loop and OpenCode with the top models
+| Run | Model | Credits | Judge | Product bug | Vague AC | Note |
+|---|---|---:|---|---|---|---|
+| M loop | Opus | 276.8 | 21 passed, 0 failed; loop status "not done" (vague AC-4 open, asked) | – | asked, no test | 15 gate stops |
+| R, OpenCode + kit files | Opus (through Copilot) | not measured | 0 findings, 36 passed | caught, id, 9/11 mutants, 5/5 ACs | – | 63 s; hooks do not run in OpenCode |
+| M, OpenCode + kit files | Opus (through Copilot) | not measured | 21 passed, 0 failed; only the open vague AC left | – | asked, no test | 382 s; hooks do not run |
+Totals for round A: 18 Copilot CLI runs, about 1,730 credits, plus 2 OpenCode runs (their credits are not shown by OpenCode).
+
+What round A shows:
+1. A stronger model does not replace the kit. Plain Astra and plain Opus left failing tests on all 3 stories (6 of 6), missed the product bug on the refund story (2 of 2) and wrote a test for the vague AC (4 of 4).
+2. With the kit, both models finished clean on Cypress and the refund story (4 of 4), and on the Playwright story once the credit cap was high enough (2 of 2 at cap 200; 0 of 2 at cap 80).
+3. The wrapper loop gave the same quality as the kit alone on these stories, for 1.3 to 2.3 times the credits (refund: 77 and 90 vs 58 and 39; Playwright: 286 and 277 vs 189 and 139). It honestly ended "not done" while the vague AC was open. Use it when an independent review is worth the cost, not by default.
+4. OpenCode with Copilot as the only provider read the kit instructions and finished both stories clean with Opus, without the hooks. One run each; credits not measured.
+5. Cost per clean run: Sonnet 5.5 + kit was the cheapest strong setup (Java 22 credits, Cypress 20). Luna + kit was clean on Cypress for 2 credits but still tests vague ACs on Playwright. Astra and Opus cost 2 to 4 times Sonnet for the same judge result.
+
+## Not checked (16.12)
+Copilot Enterprise account. A real JMeter run. Hooks in the Copilot desktop app and JetBrains. Cucumber with Java. Each setup ran once or twice, so small differences are noise.

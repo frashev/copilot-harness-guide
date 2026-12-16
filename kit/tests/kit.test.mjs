@@ -363,7 +363,7 @@ test("AC guard (built in, no trace script): every story AC needs a tagged test, 
   rmSync(d, { recursive: true, force: true });
 });
 
-// ======================= EBRD stack examples A–F (frozen 15.12) =======================
+// ======================= Job-ad stack examples A–F (frozen 15.12) =======================
 // Fake Cypress: prints one result block per spec, like `cypress run`. ".fake-result" = "fail" makes one test fail.
 const FAKE_CY = `const fs = require("fs"); const a = process.argv; const specs = a[a.indexOf("--spec") + 1].split(",");
 fs.appendFileSync(".cy-calls.txt", specs.join(",") + "\\n");
