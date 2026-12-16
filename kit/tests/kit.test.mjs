@@ -675,3 +675,54 @@ test("Java: Maven prints the TOTAL as 'Tests run'; a known-defect test that fail
   assert.deepEqual(r.run.knownDefect, { passed: 0, failed: 1 });
   rmSync(d, { recursive: true, force: true });
 });
+
+// ---------- Final review (16.12) ----------
+test("pre hook: a protected folder name that is only part of the path ABOVE the repo does not block test edits; inside the repo it still does", () => {
+  const top = mkdtempSync(path.join(tmpdir(), "kitp-"));
+  const d = path.join(top, "src", "app", "shop-tests");           // repo cloned under .../src/app/...
+  mkdirSync(d, { recursive: true });
+  cpSync(path.join(kit, "common"), d, { recursive: true });
+  cpSync(path.join(kit, "typescript-cypress"), d, { recursive: true });
+  const pre = (toolName, a) => { const r = run(d, "node", ["scripts/kit/quality-gate.mjs", "pre"], JSON.stringify({ toolName, toolArgs: JSON.stringify(a) })); return /deny/.test(r.stdout) ? "deny" : "allow"; };
+  assert.equal(pre("edit", { path: path.join(d, "cypress/e2e/pay/pay.feature") }), "allow");
+  assert.equal(pre("shell", { command: `cd ${d} && rm -f cypress/screenshots/x.png` }), "allow");
+  assert.equal(pre("edit", { path: path.join(d, "app/order.html") }), "deny");
+  assert.equal(pre("edit", { path: "src/refund.ts" }), "deny");
+  assert.equal(pre("shell", { command: "sed -i s/a/b/ app/order.html" }), "deny");
+  assert.equal(pre("shell", { command: `rm ${path.join(d, "src/refund.ts")}` }), "deny");
+  rmSync(top, { recursive: true, force: true });
+});
+
+test("Java: @Tag(\"known-defect\") placed AFTER @Test still needs the defect id", () => {
+  const { d, w } = javaRepo();
+  const add = (comment) => w("src/test/java/lab/tests/RefundTest.java", JTEST.replace(/}\n$/, `
+    @Test
+    @Tag("AC-LAB-42-3")
+    @Tag("known-defect")
+${comment}    void conflictLeavesBalance() {
+        assertThat(client.balance(payment)).isEqualTo(12500);
+    }
+}
+`));
+  add("");
+  assert.deepEqual(rules(check(d)), ["known-defect"]);
+  add("    // known-defect: LAB-77 a 409 conflict still reserves the amount\n");
+  assert.deepEqual(rules(check(d)), []);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("Java: an upper-case id constant and a quoted \"id\" parameter with a number are hard-coded ids", () => {
+  const { d, w } = javaRepo();
+  w("src/test/java/lab/tests/RefundTest.java", JTEST.replace("class RefundTest {", "class RefundTest {\n    static final long ACCOUNT_ID = 48213L;"));
+  assert.deepEqual(rules(check(d)), ["hard-data"]);
+  w("src/test/java/lab/tests/RefundTest.java", JTEST.replace(/}\n$/, `
+    @Tag("AC-LAB-42-2")
+    @Test
+    void refundIsRead() {
+        client.withParam("id", 48213).then().statusCode(200).body("status", equalTo("PAID"));
+    }
+}
+`));
+  assert.deepEqual(rules(check(d)), ["hard-data"]);
+  rmSync(d, { recursive: true, force: true });
+});
