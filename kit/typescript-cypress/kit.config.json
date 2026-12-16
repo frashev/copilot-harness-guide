@@ -28,7 +28,7 @@
     "src/"
   ],
   "testStart": "^[ \\t]*Scenario( Outline)?:",
-  "tagLinesAbove": "^\\s*@",
+  "tagLinesAbove": "^\\s*(@|#)",
   "tagWindow": 300,
   "acTag": "@AC-[A-Z]+-\\d+-\\d+",
   "typeTag": "@(api|ui)\\b",
@@ -53,7 +53,7 @@
     },
     {
       "id": "raw-selector",
-      "re": "cy\\.(get|find|contains)\\(\\s*[\"'`]",
+      "re": "cy\\.(get|find|contains)\\(\\s*[\"'`](?!@)",
       "why": "raw selector in a step. Selectors live in cypress/pages/<name>.page.ts (data-test attributes)."
     },
     {

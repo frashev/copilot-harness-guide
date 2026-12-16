@@ -105,7 +105,7 @@
     "flaky": "(\\d+) flaky"
   },
   "statusOnly": {
-    "status": "\\.status\\(\\)\\)\\.toBe\\(\\s*2\\d\\d",
+    "status": "\\.status\\(\\)\\)\\.toBe\\(\\s*2(?!04)\\d\\d",
     "body": "\\.json\\(\\)|toMatchObject|toEqual\\(\\s*\\{|[Ss]chema|\\.parse\\("
   }
 }

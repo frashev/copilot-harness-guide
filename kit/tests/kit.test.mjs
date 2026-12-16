@@ -788,10 +788,10 @@ test("false alarms: Java @Tags({...}) and a comment between tags; a 204 with no 
   rmSync(d, { recursive: true, force: true });
 });
 
-test("false alarms: Cypress tags above Feature: count for every scenario; cy.get('@alias') is not a raw selector; a 204 in Playwright", () => {
+test("false alarms: Cypress comment line between two tag lines; cy.get('@alias') is not a raw selector; a 204 in Playwright", () => {
   const { d, w, read } = cyRepo();
-  w("cypress/e2e/refunds/second.feature", "# refunds\n@AC-PAY-7-1 @ui\nFeature: Second\n\n  Scenario: one\n    Given a paid order of 5 EUR\n    Then the refund shows 5 EUR\n\n  Scenario: two\n    Given a paid order of 6 EUR\n    Then the refund shows 6 EUR\n");
-  w("cypress/support/step_definitions/refunds.steps.ts", read("cypress/support/step_definitions/refunds.steps.ts") + `\nThen("the save call answered", () => { cy.get("@save").its("response.statusCode").should("eq", 201); cy.get("@save").its("response.body.id").should("exist"); });\n`);
+  w("cypress/e2e/refunds/second.feature", "Feature: Second\n\n  @AC-PAY-7-1\n  # boundary case\n  @ui\n  Scenario: one\n    Given a paid order of 5 EUR\n    Then the refund shows 5 EUR\n");
+  w("cypress/support/step_definitions/refunds.steps.ts", read("cypress/support/step_definitions/refunds.steps.ts") + `\nThen("the save call answered", () => { cy.get("@save").its("response.statusCode").should("eq", 201); cy.get("@save").its("response.body.total").should("eq", 5); });\n`);
   assert.deepEqual(rules(check(d)), []);
   rmSync(d, { recursive: true, force: true });
   const p = repo();

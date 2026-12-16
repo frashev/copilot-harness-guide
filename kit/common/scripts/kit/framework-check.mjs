@@ -219,7 +219,7 @@ for (const f of changedSet.filter((x) => perfRe.test(x) && inScope(x))) {
 
 // ---------- rule: no real personal data in new test code ----------
 if (cfg.realDataCheck !== false) {
-  const email = /[\w.+-]+@([\w-]+(?:\.[\w-]+)+)/g, okDomain = /(^|\.)(example\.(com|org|net)|test|example|invalid|local|localhost)$/i;
+  const email = /[\w.+-]+@([\w-]+(?:\.[\w-]+)+)/g, okDomain = /(^|\.)(example\.[a-z]{2,}(\.[a-z]{2,})?|test|example|invalid|local|localhost)$/i;
   const iban = /\b[A-Z]{2}\d{2}[A-Z]{4}\d{6,26}\b/g;
   for (const f of changedSet.filter((x) => inScope(x) && !x.startsWith("stories/") && (isSpec(x) || (cfg.codeExtensions ?? []).some((e) => x.endsWith(e))))) {
     const text = readFileSync(f, "utf8"), fresh = addedLines(f), lnOf = (i) => text.slice(0, i).split("\n").length;
