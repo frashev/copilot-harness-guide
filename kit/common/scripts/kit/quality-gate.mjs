@@ -28,12 +28,20 @@ if (mode === "pre") {
     const writeVerb = /\brm\b|\bdel\b|Remove-Item|Set-Content|Add-Content|Out-File|\bmv\b|Move-Item|Copy-Item|\bcp\b|sed\s+-i|>\s*\S|git\s+(checkout|restore|rm)\b/i;
     // Edit tools: judge only the files being written, not text that merely mentions a path
     // (a STATE.md that says "Story: story.md" is fine). Shell: judge write commands.
-    const nargs = args.replace(/\\n/g, "\n").replace(/\\+/g, "/"); // Windows paths and JSON escapes -> forward slashes
+    // Windows paths and JSON escapes -> forward slashes; then drop the repo's own path, so a folder ABOVE the repo
+    // (C:/src/my-tests, /app/...) is never mistaken for a protected folder inside it.
+    const cwd = process.cwd().replace(/\\+/g, "/").replace(/\/+$/, "");
+    const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const nargs = args.replace(/\\n/g, "\n").replace(/\\+/g, "/").replace(new RegExp(esc(cwd) + "/?", "gi"), "");
     const targets = [...nargs.matchAll(/\*\*\* (?:Update|Add|Delete) File: ([^\\"\n]+)|"(?:path|file|filePath|file_path)"\s*:\s*"([^"]+)"|\\"(?:path|file|filePath|file_path)\\"\s*:\s*\\"([^\\"]+)/g)]
-      .map((m) => (m[1] ?? m[2] ?? m[3]).trim().replace(/\\\\/g, "/").replace(/\\/g, "/"));
+      .map((m) => (m[1] ?? m[2] ?? m[3]).trim().replace(/\\\\/g, "/").replace(/\\/g, "/").replace(/^\.\//, ""));
     for (const p of cfg.protected ?? []) {
       if (!nargs.includes(p)) continue;
-      const hit = isShell ? writeVerb.test(args) : targets.length ? targets.some((t) => t === p || t.startsWith(p) || t.endsWith("/" + p) || t.includes("/" + p)) : true;
+      // Seen from the repo root, a path is protected when it starts with the entry. A path that is still absolute
+      // after the repo's own path was removed points somewhere we cannot place: stay strict there.
+      const abs = (t) => /^([A-Za-z]:)?\//.test(t);
+      const inShell = new RegExp(`(^|[\\s"'=;&|(])(\\./)?${esc(p)}|(^|[\\s"'=])([A-Za-z]:)?/[^\\s"']*/${esc(p)}`).test(nargs);
+      const hit = isShell ? writeVerb.test(args) && inShell : targets.length ? targets.some((t) => t === p || t.startsWith(p) || (abs(t) && t.includes("/" + p))) : true;
       if (hit) deny(`Kit rule: ${p} is human-owned (stories, gate, config). Do not change it; ask the human.`);
     }
     if (/\.(only|skip|fixme)\(|waitForTimeout\(|Thread\.sleep\(|@Disabled|@Ignore/.test(args) && /spec|Test\.java|IT\.java|\.feature/.test(args))

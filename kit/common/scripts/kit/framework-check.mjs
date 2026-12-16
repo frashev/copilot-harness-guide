@@ -148,8 +148,9 @@ for (const f of specs) {
     if (!fileLevelTag && !rx(cfg.acTag).test(head)) add(`${f}:${ln(s)}`, "ac-tag", "test has no acceptance-criterion tag. Tag it with the AC it proves.");
     if (cfg.typeTag && !fileLevelTag && !rx(cfg.typeTag).test(head)) add(`${f}:${ln(s)}`, "type-tag", `test has no type tag (${cfg.typeTag}).`);
     // The marker sits at the test start (Playwright test.fail) or in the tag lines above it (Cucumber, JUnit).
-    if (cfg.knownDefectStart && rx(cfg.knownDefectStart).test(cfg.tagLinesAbove ? text.slice(froms[i], s) : head.slice(0, 40))) {
-      const block = text.slice(s, starts[i + 1] ?? text.length);
+    // JUnit tags may stand above OR below @Test, so the whole head (tag lines + start of the test) is searched.
+    if (cfg.knownDefectStart && rx(cfg.knownDefectStart).test(cfg.tagLinesAbove ? head : head.slice(0, 40))) {
+      const block = text.slice(cfg.tagLinesAbove ? froms[i] : s, froms[i + 1] ?? text.length);
       if (!rx(cfg.knownDefectAnnotation).test(block))
         add(`${f}:${ln(s)}`, "known-defect", "expected-failure test needs a known-defect annotation with a defect id.");
     }
