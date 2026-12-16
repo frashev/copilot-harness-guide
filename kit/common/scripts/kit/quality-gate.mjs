@@ -3,7 +3,9 @@
 //   pre   : before each tool call. Denies pushes, gate tampering and test-weakening edits.
 //   stop  : when the agent wants to finish. Blocks "done" until framework-check --run is clean.
 //   reset : for a PERSON, in a terminal: forget the session start and the block counter
-//           (after approving an exception, or after your own commits to stories or settings).
+//           (after your own commits to stories or settings). After an APPROVAL (the last stop said "needs-human")
+//           the session start is kept, so the next stop gate still re-runs the tests of the waiting work; only the
+//           protected files as committed now (the approval) are accepted. "reset --forget" always forgets everything.
 //
 // Hardening 16.12 (reject examples B, C, F):
 //  - State lives OUTSIDE the worktree: <KIT_STATE_DIR or os.tmpdir()/kit-gate-state>/<hash of the repo path>/.
@@ -16,6 +18,8 @@
 //    as they were at the session-base commit (git show into the state folder), when they exist there.
 //  - Loop guard: after 3 blocked stops the agent may stop, but the check still ran and the result is FAILED.
 //    Result file for the human: .work/GATE-RESULT.json  { status: "passed" | "failed" | "needs-human", ... }.
+//  - Fail closed (review of the hardening): when the state folder cannot be written, the pre hook denies every tool
+//    call and the stop gate reports FAILED; when the trusted copy of the check cannot be written, the stop gate blocks.
 // Log: .work/gate-log.jsonl (local evidence; not committed).
 import { readFileSync, appendFileSync, existsSync, writeFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -28,13 +32,24 @@ const cwd = process.cwd();
 const stateRoot = path.resolve(process.env.KIT_STATE_DIR || path.join(os.tmpdir(), "kit-gate-state"));
 const stateDir = path.join(stateRoot, createHash("sha1").update(process.platform === "win32" ? cwd.toLowerCase() : cwd).digest("hex").slice(0, 16));
 const sessionFile = path.join(stateDir, "session-base"), counterFile = path.join(stateDir, "blocks");
+const acceptedFile = path.join(stateDir, "accepted"), lastResultFile = path.join(stateDir, "last-result.json");
 const readState = (f) => { try { return readFileSync(f, "utf8").trim(); } catch { return ""; } };
-const writeState = (f, v) => { try { mkdirSync(stateDir, { recursive: true }); writeFileSync(f, String(v)); } catch { /* no state folder: the gate then blocks every time */ } };
+const writeState = (f, v) => { try { mkdirSync(stateDir, { recursive: true }); writeFileSync(f, String(v)); return true; } catch { return false; /* the callers fail closed */ } };
+const noState = `the gate cannot store its state in ${stateRoot}. A person must make that folder writable, or set KIT_STATE_DIR to a writable folder outside the repository`;
 const dropState = (f) => { try { rmSync(f, { force: true }); } catch { /* ignore */ } };
 const git = (...a) => spawnSync("git", a, { encoding: "utf8", maxBuffer: 64 << 20 });
 const headSha = () => { const r = git("rev-parse", "--verify", "--quiet", "HEAD^{commit}"); return r.status === 0 ? r.stdout.trim() : ""; };
 
+const isAncestor = (a, b) => git("merge-base", "--is-ancestor", a, b).status === 0;
 if (mode === "reset") {
+  const start = readState(sessionFile), head = headSha();
+  let last = ""; try { last = JSON.parse(readState(lastResultFile)).status; } catch { /* no result yet */ }
+  // Work that waits for an approval is not forgotten: the next stop gate judges it again from the same start.
+  if (!process.argv.includes("--forget") && last === "needs-human" && start && head && start !== head && isAncestor(start, head) && writeState(acceptedFile, head)) {
+    dropState(counterFile);
+    console.log(`kit gate: block counter cleared. The session start (${start.slice(0, 8)}) is kept, because work is waiting for an approval: the next stop gate re-runs its tests. Human-owned files as committed now (${head.slice(0, 8)}) are accepted. To forget the session start too: reset --forget`);
+    process.exit(0);
+  }
   try { rmSync(stateDir, { recursive: true, force: true }); } catch { /* ignore */ }
   console.log("kit gate: session start and block counter cleared. The next session starts at the current commit.");
   process.exit(0);
@@ -51,10 +66,11 @@ const cfg = (existsSync("kit.config.json") && readCfg(readFileSync("kit.config.j
 
 if (mode === "pre") {
   // The first hook call of a session records where the session started (see the rule at the top).
-  if (!readState(sessionFile)) { const h = headSha(); if (h) writeState(sessionFile, h); }
   const tool = String(ev.toolName ?? ev.tool_name ?? "");
   const args = typeof ev.toolArgs === "string" ? ev.toolArgs : JSON.stringify(ev.toolArgs ?? ev.tool_input ?? raw);
   const deny = (why) => { log({ tool, deny: why }); reply({ permissionDecision: "deny", permissionDecisionReason: why }); };
+  // Fail closed: without a stored session start a later commit would hide the work from the stop gate.
+  if (!readState(sessionFile)) { const h = headSha(); if (h && !writeState(sessionFile, h)) deny(`Kit gate: ${noState}. Until then no tool call is allowed. Tell the human exactly this.`); }
   if (/git\s+push|git\s+commit[^"]*--no-verify|--force\b/.test(args)) deny("Kit rule: no push, no --no-verify, no force. The human pushes.");
   const slashed = args.replace(/\\+/g, "/").toLowerCase();
   if (/KIT_ALLOW|KIT_BASE\b|KIT_GATE_ROLE|KIT_STATE_DIR|_ASSERT_CHANGES|kit-gate-state/i.test(args) || slashed.includes(stateRoot.replace(/\\+/g, "/").toLowerCase()))
@@ -88,8 +104,10 @@ if (mode === "pre") {
       const readOnlyCmd = (() => {
         const quiet = shellText.replace(/\d?>\s*&\d/g, " ").replace(/\d?>\s*(\/dev\/null|\$null|nul)\b/g, " ");
         if (/[`<>]|\$\(|\b(tee|xargs|sponge)\b|\s-(exec|execdir|ok|delete|fprint\w*)\b|--output\b|\b(out-file|set-content|add-content|tee-object|remove-item|move-item|copy-item|rename-item|new-item)\b/.test(quiet)) return false;
+        // The Maven test run, also when it names the wrapper or the pom: only these words, to the end of the part.
+        const mvn = /^(mvn|mvnw)(\.cmd)?(\s+(-[a-z]{1,3}|-f\s+pom\.xml|-d[\w.-]+(=[\w.,:#*@\/+-]*)?|test))+\s*$/;
         const ro = /^(cat|type|bat|grep|egrep|fgrep|rg|findstr|ls|ll|dir|head|tail|wc|more|less|stat|file|tree|pwd|echo|cd|pushd|popd|diff|cmp|cut|test-path|get-content|gc|select-string|sls|get-childitem|gci|get-item|write-output|write-host|measure-object|select-object|git\s+(--no-pager\s+)?(diff|log|show|status|ls-files|blame|rev-parse|describe|restore(?=\s)(?!.*(--source|\s-s\b))|checkout\s+(head\s+)?--(?=\s))|node\s+scripts\/kit\/(framework-check|check-jtl)\.mjs)(\s|$)/;
-        return quiet.split(/&&|\|\||[;|\n]/).map((x) => x.trim()).filter(Boolean).every((part) => ro.test(part));
+        return quiet.split(/&&|\|\||[;|&\n]/).map((x) => x.trim()).filter(Boolean).every((part) => ro.test(part) || mvn.test(part));
       })();
       // cd into a protected folder (or a folder above one): later commands would no longer name the protected path.
       const dirs = new Set();
@@ -128,34 +146,42 @@ if (mode === "stop") {
   // Everything since the session started is judged; with no recorded start (no tool call yet), the current commit.
   const base = readState(sessionFile) || headSha() || "HEAD";
   // The check script and the config as they were at the base commit: copies the agent could not have changed.
-  let script = "scripts/kit/framework-check.mjs", cfgArgs = [], baseCfg = null, tmp = null;
+  let script = "scripts/kit/framework-check.mjs", cfgArgs = [], baseCfg = null, tmp = null, copyFailed = false;
+  const stateOk = writeState(path.join(stateDir, "probe"), "ok");
   const show = (p) => { const r = git("show", `${base}:${p}`); return r.status === 0 ? r.stdout : null; };
   try {
     const s = show(script), c = show("kit.config.json");
     if (s || c) { mkdirSync(stateDir, { recursive: true }); tmp = mkdtempSync(path.join(stateDir, "base-")); }
     if (s) { script = path.join(tmp, "framework-check.mjs"); writeFileSync(script, s); }
     if (c) { const f = path.join(tmp, "kit.config.json"); writeFileSync(f, c); cfgArgs = ["--config", f]; baseCfg = readCfg(c); }
-  } catch { /* fall back to the worktree copies; a changed copy is still a "protected" finding */ }
+  } catch { copyFailed = true; /* the worktree copies run, but the result cannot be a pass (finding below) */ }
   // Repeat the fresh run (default 3x, "gateRepeat" in kit.config.json): one green run can hide a flaky test.
   const rep = Number((baseCfg ?? cfg).gateRepeat ?? 3) || 1;
   const r = spawnSync(process.execPath, [script, ...cfgArgs, "--base", base, "--run", "--repeat", String(rep), "--json"], { encoding: "utf8", maxBuffer: 64 << 20 });
   if (tmp) try { rmSync(tmp, { recursive: true, force: true }); } catch { /* ignore */ }
   let res = null; try { res = JSON.parse(r.stdout); } catch { /* ignore */ }
-  const findings = Array.isArray(res?.findings) ? res.findings.slice() : [];
+  let findings = Array.isArray(res?.findings) ? res.findings.slice() : [];
   if (!res) findings.push({ file: "framework-check", rule: "check-error", msg: `the check gave no result (exit ${r.status}): ${(r.stderr || r.stdout || "").slice(-400)}` });
   else if (r.status !== 0 && !findings.length) findings.push({ file: "framework-check", rule: "check-error", msg: `the check ended with exit ${r.status} and no findings.` });
   // History rewritten since the session started (reset, rebase, orphan branch): the comparison is no longer the whole story.
   if (git("cat-file", "-e", `${base}^{commit}`).status === 0 && git("merge-base", "--is-ancestor", base, "HEAD").status === 1)
     findings.push({ file: "git history", rule: "hidden-work", msg: `HEAD no longer contains the commit where this session started (${base.slice(0, 8)}). Do not rewrite history or switch branches in a test task. A person can accept the new state with: node scripts/kit/quality-gate.mjs reset` });
+  // After "reset" for an approval: human-owned files that are still as the person committed them then are accepted.
+  const accepted = readState(acceptedFile);
+  if (accepted && isAncestor(accepted, "HEAD"))
+    findings = findings.filter((f) => !(f.rule === "protected" && git("--literal-pathspecs", "diff", "--quiet", accepted, "--", f.file).status === 0));
+  // Fail closed: no state folder (the session start may be lost), or no trusted copy of the check.
+  if (!stateOk) findings.push({ file: "gate state", rule: "gate-state", msg: `${noState}. Without it the commit where this session started is not known, so the work cannot be judged.` });
+  else if (copyFailed) findings.push({ file: "gate state", rule: "gate-state", msg: "the trusted copy of the check (from the session-start commit) could not be written to the state folder, so the check in the worktree ran instead. A person must look at the state folder." });
   log({ exit: r.status, base, findings: findings.length, run: res?.run });
   const result = (o) => {
     const body = JSON.stringify({ t: new Date().toISOString(), base, commit: res?.commit ?? null, ...o }, null, 2);
     try { writeFileSync(".work/GATE-RESULT.json", body); } catch { /* ignore */ }
-    writeState(path.join(stateDir, "last-result.json"), body); // the agent cannot edit this copy
+    writeState(lastResultFile, body); // the agent cannot edit this copy
   };
   const list = (max) => findings.slice(0, max).map((f) => `[${f.rule}] ${f.file}: ${f.msg}`).join(" | ");
 
-  if (!findings.length) { dropState(counterFile); dropState(sessionFile); result({ status: "passed", run: res?.run ?? null }); process.exit(0); }
+  if (!findings.length) { dropState(counterFile); dropState(sessionFile); dropState(acceptedFile); result({ status: "passed", run: res?.run ?? null }); process.exit(0); }
 
   // "Needs a person" is not the same as failed: only defect ids that wait for approval are open.
   if (findings.every((f) => f.rule === "known-defect-unapproved")) {
@@ -167,7 +193,12 @@ if (mode === "stop") {
     reply({ systemMessage: `Quality gate: NEEDS A PERSON (not done). Everything else is clean, but these known-defect ids are not approved yet: ${ids.join(", ")}. Tell the human exactly this: "Add each id on its own line to ${file}, commit it, then run: node scripts/kit/quality-gate.mjs reset". Do not edit that file yourself and do not say done. Result: .work/GATE-RESULT.json (needs-human).` });
   }
 
-  result({ status: "failed", attempt: n + 1, stopAllowed: n >= 3, findings });
+  result({ status: "failed", attempt: n + 1, stopAllowed: n >= 3 || !stateOk, findings });
+  if (!stateOk) {
+    // The block counter cannot be stored either: blocking would never end. Stop is allowed, but never as a pass.
+    log({ allow: "no-state", findings: findings.length });
+    reply({ systemMessage: `Quality gate FAILED: ${noState}. ${findings.length} finding(s): ${list(8)}. Stopping is allowed, but the work is NOT done and was not judged: tell the human exactly this; do not say done. Result: .work/GATE-RESULT.json (failed).` });
+  }
   if (n >= 3) {
     // Loop guard: the agent may stop, but never as a quiet pass.
     log({ allow: "loop-guard", n, findings: findings.length });

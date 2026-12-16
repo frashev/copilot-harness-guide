@@ -3,6 +3,8 @@
 # Checkout needs history for the diff:  - checkout: self  /  fetchDepth: 0
 # Hardening 16.12: on a pull request, run the check script and the config FROM THE TARGET BRANCH, not the copies in the
 # pull request (a pull request that weakens the check must not judge itself). An unknown base is exit 2, never "0 findings".
+# A change to stories/approved-exceptions.md in the pull request is reported as "protected", also a person's approval:
+# put the approval on the target branch first (cherry-pick or a small pull request by a person), then this step is clean.
 # (These three lines were not run in a real pipeline yet. If your agent has no "origin/<branch>" ref, adapt the ref.)
 steps:
   - script: |

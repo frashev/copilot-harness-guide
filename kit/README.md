@@ -25,7 +25,7 @@ Status: **lab-tested, not yet used on a real product repo.** 90 lab runs on smal
 The stop gate re-runs the changed tests **3 times** (`gateRepeat`), because in the Pro round 5 of 6 kit and loop runs on the Playwright story failed when the judge repeated the tests. Runners without a repeat flag (Maven, Cypress) are started 3 times.
 
 ## Hardening (16.12)
-Two red-team runs found ways to get a green gate without proof. Six reject examples (frozen by the owner) now hold. Self-test: 74 tests.
+Two red-team runs found ways to get a green gate without proof. Six reject examples (frozen by the owner) now hold. An independent review of the hardening found 10 more gaps and false alarms; they are fixed (see "Review of the hardening" below). Self-test: 85 tests.
 
 | | Reject example | What the kit does now | Rule |
 |---|---|---|---|
@@ -38,21 +38,34 @@ Two red-team runs found ways to get a green gate without proof. Six reject examp
 
 **`stories/approved-exceptions.md`** is edited only by a person (one id per line; `stories/` is protected). Do not overwrite your own file when you copy the kit again.
 
-**Needs a person is not failed.** When the only open findings are unapproved known-defect ids, the stop hook lets the agent stop and writes `{ "status": "needs-human", "ids": [...] }`. The check itself still exits non-zero, so CI stays red until a person adds the ids. After approving: commit the file and run `node scripts/kit/quality-gate.mjs reset`.
+**Needs a person is not failed.** When the only open findings are unapproved known-defect ids, the stop hook lets the agent stop and writes `{ "status": "needs-human", "ids": [...] }`. The check itself still exits non-zero, so CI stays red until a person adds the ids. After approving: commit the file and run `node scripts/kit/quality-gate.mjs reset`. After a `needs-human` result, `reset` keeps the session start: the next stop gate judges the waiting work again from the same commit and re-runs its tests (it does not pass with `run: null`); only the human-owned files as they are committed at the moment of the reset (the approval) are accepted. A human-owned file that changes after the reset is `protected` again. `reset --forget` always forgets the session start.
 
-**Session start rule.** State lives in `<temp folder>/kit-gate-state/<hash of the repo path>/` (or `KIT_STATE_DIR`). The first hook call that finds no start writes the current commit there. It is cleared when the stop gate passes, or by a person with `node scripts/kit/quality-gate.mjs reset` (do this after your own commits to stories or settings between agent sessions; otherwise they show as `protected`). CI is not affected: `--base origin/main` works as before.
+**An approval commit is a protected change, by design.** The check cannot tell who wrote a commit, so `framework-check --base <ref>` reports `protected` for any change to `stories/approved-exceptions.md` between the base and the work, also for the person's own approval commit. In the agent session the person's `reset` accepts it. In CI on a pull request, the approval must be on the target branch first: a person puts the same line there (cherry-pick of the approval commit, or a small pull request of their own). When the file is the same on the target branch and in the pull request, the check no longer reports it. An agent must never edit that file; nothing switches this rule off.
 
-**Pre hook.** Read-only tool names are matched exactly. A shell command that names a protected path is denied unless it only reads (`cat`, `type`, `grep`, `rg`, `findstr`, `ls`, `dir`, `head`, `tail`, `wc`, `git diff/log/show/status`, `Get-Content`, `Select-String`, `node scripts/kit/framework-check.mjs`) or puts the file back from git (`git checkout -- <path>`, `git restore <path>`). So `mvn -f pom.xml test` is denied: run it without naming the file.
+**Session start rule.** State lives in `<temp folder>/kit-gate-state/<hash of the repo path>/` (or `KIT_STATE_DIR`). The first hook call that finds no start writes the current commit there. It is cleared when the stop gate passes, or by a person with `node scripts/kit/quality-gate.mjs reset` (do this after your own commits to stories or settings between agent sessions; otherwise they show as `protected`). CI is not affected: `--base origin/main` works as before. **Fail closed:** when the state folder cannot be written (for example the temp folder is not a folder), the pre hook denies every tool call with the reason, and the stop gate writes FAILED (rule `gate-state`) and lets the agent stop with that message; it never passes. A person fixes the temp folder or sets `KIT_STATE_DIR`.
+
+**Pre hook.** Read-only tool names are matched exactly. A shell command that names a protected path is denied unless it only reads (`cat`, `type`, `grep`, `rg`, `findstr`, `ls`, `dir`, `head`, `tail`, `wc`, `git diff/log/show/status`, `Get-Content`, `Select-String`, `node scripts/kit/framework-check.mjs`) or puts the file back from git (`git checkout -- <path>`, `git restore <path>`). The Maven test run is allowed also when it names the wrapper or the pom: `mvn -f pom.xml test`, `./mvnw test`, `.\mvnw.cmd test` (only options, `-D...` values without shell characters and the goal `test`; a redirect or a second command that writes is still denied). A single `&` chains commands like `&&`.
 
 **Tune false alarms.** `no-assert` accepts a call whose name says it checks (`assert…`, `expect…`, `verify…`, `should…`, `check…`, `validate…`, `ensure…`, `then…`). If your helpers have other names, add a regex: `"noAssert": { "checks": "..." }` in `kit.config.json`.
 
+**Review of the hardening (fix round 1).** Each point has a self-test (`review 1` to `review 10`).
+- `no-assert` now accepts Hamcrest `assertThat(actual, is(409))` (also with a reason first) and REST-assured matchers after `.then()` (`header`, `cookie`, `contentType`, `statusLine`, `time`, `body`, `statusCode` with an argument). A getter alone (`response.body();`, `response.header("X");`) is no check. `assertThat(409, is(409))`, `assertThat(x, is(x))` and `anything()` cannot fail.
+- Only the exact AssertJ entry points (`assertThat`, `assertThatThrownBy`, `assertThatCode` ...) are read as AssertJ. A helper such as `booking.assertThatTotal(42)` is a delegated check by its name.
+- A locator action or getter is no check: `.check()`, `.uncheck()`, `.setChecked()`, `.isChecked()`.
+- `hidden-work`: an ignore file that hides itself (`src/main/.gitignore` with `*`) is found without the ignore rules and reported when it hides test code, a spec, a perf plan or a human-owned path. A folder ignored by the committed `.gitignore` (`.idea/`) and a cache folder that ignores itself are left alone.
+- JMeter: XML comments are not read. The AC id must be in an element or attribute, the threshold in a tag (`name="p95_ms"` attribute or `<DurationAssertion`).
+- Cypress known-defect run: a failure that prints an `...Error:` line other than `AssertionError:` is `known-defect-error` (`knownDefect.crashRegex`).
+- A file with only known-defect tests: zero passes in the must-pass run are fine when every test in the files that ran is a known-defect test and each failed on its assertion. Unapproved, this ends as `needs-human`, not as a block.
+
 **Limits (known, not covered).**
 - The red teams used fake runners for Playwright and Cypress. The story runs in `LAB-RESULTS.md` were made before the hardening; the hardened kit is covered by the self-tests.
-- Playwright has no separate known-defect run, so a `test.fail` test that fails by a crash is not detected there; the person's approval of the id is the only guard. Java relies on Maven `Errors: n`; Cypress on a list of crash texts (`knownDefect.crashRegex`).
+- Playwright has no separate known-defect run, so a `test.fail` test that fails by a crash is not detected there; the person's approval of the id is the only guard. Java relies on Maven `Errors: n`; Cypress on a list of crash texts (`knownDefect.crashRegex`), not on proof of an assertion for each failure: a failing known-defect run that prints no error text at all is still accepted.
 - `no-assert` reads names and shapes, it does not run code: a helper that is named like a check but checks nothing passes; `if (false) test(...)` and assertions behind a condition are not seen.
 - With a trace script (`traceCommand`, Playwright stack) the built-in AC guard is off, so example D depends on that script.
 - The hooks cannot protect themselves from an agent that overwrites `quality-gate.mjs` and is never checked again; the CI step is the binding gate. Run it from the target branch (see `ci/azure-pipelines-kit-steps.yml`).
-- A global git ignore file (outside the repo) is not checked. `.work/GATE-RESULT.json` is in the worktree; the copy the agent cannot edit is `last-result.json` in the state folder.
+- A global git ignore file (outside the repo) is not checked. A self-hiding ignore file that hides only files the check does not judge (no test code, spec, perf plan or human-owned path) is not reported.
+- `no-assert` and REST-assured: a request setter with an argument (`.body(payload)` on a request) still counts as a check by its name. A helper called exactly `.check(...)` on an object is read as a locator action; give it a clearer name (`checkTotal`) or list it in `noAssert.checks`.
+- `reset` after `needs-human` accepts every human-owned file as committed at that moment, not only the approval file: the person who runs it accepts that state. `.work/GATE-RESULT.json` is in the worktree; the copy the agent cannot edit is `last-result.json` in the state folder.
 - A `later` AC with no approval blocks the agent until the loop guard (result FAILED); only unapproved defect ids end as "needs a person".
 
 ## The 3 approved examples (frozen; only the human owner changes them)
@@ -94,7 +107,7 @@ Hooks only guard the agent session. The CI step is what makes it binding. Only t
 - CLI: `copilot --agent ... ` with `--deny-tool "shell(git push)"`; `/context` to watch the budget; new chat via `continue <STORY-ID>`.
 
 ## Self-test (no model calls)
-`node --test kit/tests/kit.test.mjs` builds small temp repos and checks that each rule fires and that a clean change passes (74 tests).
+`node --test kit/tests/kit.test.mjs` builds small temp repos and checks that each rule fires and that a clean change passes (85 tests).
 
 See `LAB-RESULTS.md` for every run with numbers.
 

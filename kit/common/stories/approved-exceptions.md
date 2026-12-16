@@ -9,4 +9,6 @@
 #     "later: <reason>" or "manual: <reason>" (without the id here the check reports "ac-coverage").
 #
 # After you add an id: commit this file, then run   node scripts/kit/quality-gate.mjs reset
+# (the stop gate then re-runs the tests of the waiting work). For CI on a pull request, the same line must be
+# on the target branch first: see "An approval commit is a protected change" in the kit README.
 # Remove the id when the defect is fixed or the AC has a test.

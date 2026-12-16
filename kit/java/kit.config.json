@@ -87,7 +87,7 @@
     }
   ],
   "noAssert": {
-    "checks": "\\.statusCode\\(\\s*[^)\\s]|\\.body\\(|\\.andExpect\\(|\\bfail\\(",
+    "checks": "\\.statusCode\\(\\s*[^)\\s]|\\.body\\(\\s*[^)\\s]|\\.then\\(\\)[^;]*?\\.(?:header|headers|cookie|cookies|contentType|statusLine|time)\\(\\s*[^)\\s]|\\.andExpect\\(|\\bfail\\(",
     "weakMatchers": "^(toBeTruthy|toBeDefined)$"
   },
   "thenStart": "@Then\\(",

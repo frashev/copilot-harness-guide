@@ -131,6 +131,6 @@
       "--expose",
       "tags=@known-defect,omitFiltered=true"
     ],
-    "crashRegex": "Step implementation missing|Multiple matching step definitions|ReferenceError|TypeError|SyntaxError|CypressError|Cannot find module|Webpack Compilation Error"
+    "crashRegex": "(?:^|\\n)\\s*(?!AssertionError\\b)[A-Za-z]*Error:[^\\r\\n]*|Step implementation missing|Multiple matching step definitions|ReferenceError|TypeError|SyntaxError|CypressError|Cannot find module|Webpack Compilation Error"
   }
 }

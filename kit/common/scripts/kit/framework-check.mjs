@@ -8,6 +8,8 @@
 // Exit 0 = clean. Exit 1 = findings (printed one per line, or as JSON). Exit 2 = the base cannot be resolved (also a finding).
 // Hardening 16.12 (reject examples A-F): see kit/README.md. Rules added: no-assert, hidden-work, swallow-failure,
 // known-defect-error, known-defect-unapproved; ac-coverage counts only tags in the head of a real test.
+// Review of the hardening (fix round 1): Hamcrest and REST-assured checks, helper names, locator actions, self-hiding
+// ignore files, XML comments in .jmx, a file with only known-defect tests: see kit/README.md.
 import { readFileSync, existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 
@@ -226,6 +228,20 @@ const closeOf = (str, open, o = "(", c = ")") => { let d = 0; for (let i = open;
 // Calls that count as a check by their name (assertMatchesSchema, expectVisible, shouldShowTotal, verifyRefund, thenRefundIsListed ...).
 // Your framework names its checks differently? Add a regex in kit.config.json: "noAssert": { "checks": "..." }.
 const CHECK_NAMES = "(^|[^\\w$])([\\w$]*(assert|expect|verif|should|check|validat|ensure)[\\w$]*|then[A-Z_][\\w$]*)\\s*\\(";
+// ... but not a locator action or a getter with "check" in its name: page.getByRole("checkbox").check() proves nothing.
+const ACTION_NAMES = /^(check|uncheck|setChecked|isChecked)$/;
+// The assertion entry points, by their exact names (AssertJ, Hamcrest, Playwright, Chai). A helper such as
+// booking.assertThatTotal(42) is not one of them: it is judged by its name (CHECK_NAMES), like any delegated check.
+const ASSERT_ENTRY = /(?<![\w$])(expect(?:\.(?:soft|poll))?|assertThat(?:ThrownBy|Code|ExceptionOfType|NoException|Exception|RuntimeException|NullPointerException|IllegalArgumentException|IllegalStateException|IOException|IndexOutOfBoundsException|ReflectiveOperationException|Object|Collection|List|Stream|Path|Comparable|CharSequence|Iterable|Iterator|Predicate)?)\s*\(/g;
+// The arguments of a call, split at the top-level commas (cur = strings blanked, so a comma in a string does not split).
+const argsOf = (cur, cl, open, end) => {
+  const args = []; let d = 0, from = open + 1;
+  for (let i = open + 1; i <= end; i++) {
+    if (i < end && "([{".includes(cur[i])) d++; else if (i < end && ")]}".includes(cur[i])) d--;
+    if ((cur[i] === "," && d === 0) || i === end) { args.push(cl.slice(from, i).trim()); from = i + 1; }
+  }
+  return args;
+};
 // cl = code without comments, sk = the same with string contents blanked (same indexes).
 // real = checks that can fail; trivial = checks that cannot (literal vs literal, a value against itself, toBeTruthy, status < 600,
 // assertThat(x) with no call). Anything inside try { } catch { } with an empty catch counts for nothing.
@@ -240,7 +256,7 @@ const checksIn = (cl, sk) => {
     if (k >= 0) wipe(k, j + 1);
   }
   let cur = a.join(""), real = 0, trivial = 0;
-  for (const m of cur.matchAll(/\b(expect(?:\.(?:soft|poll))?|assertThat\w*)\s*\(/g)) {
+  for (const m of cur.matchAll(ASSERT_ENTRY)) {
     const open = m.index + m[0].length - 1, end = closeOf(cur, open); if (end < 0) continue;
     const A = cl.slice(open + 1, end).trim();
     let pos = end + 1, matcher = null, B = null, props = 0;
@@ -254,8 +270,18 @@ const checksIn = (cl, sk) => {
     }
     const weak = matcher && rx(cfg.noAssert?.weakMatchers ?? "^(toBeTruthy|toBeDefined)$").test(matcher);
     const anyStatus = matcher && /^(toBeLessThan|toBeLessThanOrEqual|isLessThan|isLessThanOrEqualTo|lessThan)$/.test(matcher) && /status/i.test(A) && Number(B) >= 500;
-    const bare = !matcher && !props;
-    const literal = LIT.test(A) && (!B || LIT.test(B));
+    let bare = !matcher && !props, hamcrest = false;
+    // Hamcrest: assertThat([reason,] actual, matcher). The matcher is the last argument; is(...) / equalTo(...) wrap the expected value.
+    const hArgs = bare && m[1] === "assertThat" ? argsOf(cur, cl, open, end) : [];
+    if (hArgs.length >= 2) {
+      const actual = hArgs[hArgs.length - 2]; let exp = hArgs[hArgs.length - 1];
+      const anything = /^(?:[\w.]+\.)?anything\s*\(/.test(exp);
+      for (let w; (w = /^(?:[\w.]+\.)?(?:is|equalTo|sameInstance|comparesEqualTo)\s*\(([\s\S]*)\)$/.exec(exp));) exp = w[1].trim();
+      bare = false;
+      hamcrest = !(anything || (LIT.test(actual) && LIT.test(exp)) || squeeze(actual) === squeeze(exp));
+      if (!hamcrest) bare = true;
+    }
+    const literal = !hamcrest && LIT.test(A) && (!B || LIT.test(B));
     const same = B && squeeze(A) === squeeze(B);
     if (bare || literal || same || weak || anyStatus) trivial++; else real++;
     wipe(m.index, pos);
@@ -263,16 +289,13 @@ const checksIn = (cl, sk) => {
   cur = a.join("");
   for (const m of cur.matchAll(/\bassert(Equals|NotEquals|Same|NotSame|ArrayEquals|True|False|Null|NotNull)\s*\(/g)) {
     const open = m.index + m[0].length - 1, end = closeOf(cur, open); if (end < 0) continue;
-    const args = []; let d = 0, from = open + 1;
-    for (let i = open + 1; i <= end; i++) {
-      if (i < end && "([{".includes(cur[i])) d++; else if (i < end && ")]}".includes(cur[i])) d--;
-      if ((cur[i] === "," && d === 0) || i === end) { args.push(cl.slice(from, i).trim()); from = i + 1; }
-    }
+    const args = argsOf(cur, cl, open, end);
     if (args.every((x) => LIT.test(x)) || (args.length >= 2 && squeeze(args[0]) === squeeze(args[1]))) trivial++; else real++;
     wipe(m.index, end + 1);
   }
   cur = a.join("");
-  real += (cur.match(new RegExp(CHECK_NAMES + (cfg.noAssert?.checks ? "|" + cfg.noAssert.checks : ""), "gi")) ?? []).length;
+  for (const m of cur.matchAll(new RegExp(CHECK_NAMES + (cfg.noAssert?.checks ? "|" + cfg.noAssert.checks : ""), "gi")))
+    if (!(m[1] === "." && ACTION_NAMES.test(m[2] ?? ""))) real++;
   return { real, trivial, rest: cur };
 };
 // Why a test body proves nothing, or null when it holds at least one check that can fail.
@@ -434,12 +457,35 @@ if (cfg.exportName && code.length) {
 
 // ---------- rule: performance plans (JMeter .jmx) carry their AC and a threshold ----------
 const perfRe = rx(cfg.perfPattern ?? "\\.jmx$");
+// An XML plan is read without its comments: <!-- AC-1 name="p95_ms" --> proves nothing. A threshold must sit in a tag
+// (an attribute or an element name), not in element text.
+const isXml = (t) => /^\s*</.test(t);
+const perfText = (f) => { const t = readFileSync(f, "utf8"); return isXml(t) ? t.replace(/<!--[\s\S]*?-->/g, " ") : t; };
+const inTag = (t, i) => t.lastIndexOf("<", i) > t.lastIndexOf(">", i - 1);
 for (const f of changedSet.filter((x) => perfRe.test(x) && inScope(x))) {
-  const t = readFileSync(f, "utf8");
+  const t = perfText(f);
   const hasAc = new RegExp(bareAc).test(t);
-  const hasLimit = rx(cfg.perfThreshold ?? 'name="(p\\d\\d_ms|threshold_ms|max_error_pct)"|<DurationAssertion').test(t);
+  const limitRe = new RegExp(cfg.perfThreshold ?? 'name="(p\\d\\d_ms|threshold_ms|max_error_pct)"|<DurationAssertion', "g");
+  const hasLimit = [...t.matchAll(limitRe)].some((m) => !isXml(t) || inTag(t, m.index));
   if (!hasAc || !hasLimit)
     add(f, "perf-threshold", `performance plan needs ${hasAc ? "" : "the AC id it proves (in TestPlan comments)"}${!hasAc && !hasLimit ? " and " : ""}${hasLimit ? "" : "a threshold (p95_ms variable or DurationAssertion) with the AC's exact number"}. Check results with scripts/kit/check-jtl.mjs.`);
+}
+
+// ---------- rule: no hidden work (2): an ignore file that hides itself ----------
+// src/main/.gitignore with "*" hides itself and everything next to it, so it never shows up as a new file.
+// Found without the ignore rules; reported when it hides a file the check would judge (test code, a spec, a perf plan, a protected path).
+// A tool folder that ignores itself (a cache) or a folder ignored by the committed .gitignore (.idea/) is left alone.
+for (const g of gitz("ls-files", "-z", "--others", "--", ":(glob,icase)**/.gitignore").filter((f) => !untracked.has(f) && inScope(f))) {
+  const dir = g.slice(0, g.lastIndexOf("/") + 1);
+  const under = gitz("ls-files", "-z", "--others", ...(dir ? ["--", dir] : [])).filter((f) => !untracked.has(f));
+  const rec = (sh("git", ["check-ignore", "-v", "-z", "--stdin"], { input: [g, ...under].join("\0") }).stdout ?? "").split("\0");
+  const by = new Map(); // file -> the ignore file whose rule hides it
+  for (let i = 0; i + 3 < rec.length; i += 4) by.set(norm(rec[i + 3]), norm(rec[i]));
+  const same = (a, b) => (a ?? "").toLowerCase() === b.toLowerCase();
+  if (!same(by.get(g), g)) continue; // hidden by another, accepted rule
+  const judged = under.filter((f) => f !== g && same(by.get(f), g) && inScope(f) && (isSpec(f) || isProtected(f) || perfRe.test(f) || (cfg.codeExtensions ?? []).some((e) => f.endsWith(e))));
+  if (judged.length || isProtected(g))
+    add(g, "hidden-work", `this ignore file hides itself${judged.length ? ` and ${judged.length} file(s) from the check (${judged.slice(0, 3).join(", ")})` : " in a human-owned folder"}. Delete it; ignore rules belong in the committed .gitignore, which a person edits.`);
 }
 
 // ---------- rule: no real personal data in new test code ----------
@@ -471,7 +517,7 @@ if (!cfg.traceCommand && cfg.acGuard !== false && cfg.acTag) {
   const wanted = new Set(all.filter((f) => isStory(f) && /\.(md|txt|feature)$/i.test(f)).flatMap((f) => idsIn(readFileSync(f, "utf8"))));
   const tested = new Set();
   for (const f of all.filter((x) => inScope(x) && !x.startsWith(storiesDir))) {
-    if (perfRe.test(f)) { for (const id of idsIn(readFileSync(f, "utf8"))) tested.add(id); continue; }
+    if (perfRe.test(f)) { for (const id of idsIn(perfText(f))) tested.add(id); continue; }
     if (!isSpec(f) && !isFeature(f)) continue;
     const { clean, tests } = parseTests(f, readFileSync(f, "utf8"));
     for (const t of tests) for (const id of t.ids) tested.add(id);
@@ -564,7 +610,9 @@ if ((flag("--run") || flag("--repeat")) && specs.length) {
   const one = (o, re) => { const all = [...o.matchAll(new RegExp(re.source, "g"))].map((m) => Number(m[1])); return cfg.resultSum ? all.reduce((a, b) => a + b, 0) : all.pop() ?? 0; };
   const num = (re) => outs.reduce((a, o) => a + one(o, re), 0);
   run = { passed: num(rx(cfg.resultRegex.passed)), failed: num(rx(cfg.resultRegex.failed)) + num(rx(cfg.resultRegex.errors ?? "$^")), skipped: num(rx(cfg.resultRegex.skipped)), flaky: num(rx(cfg.resultRegex.flaky ?? "$^")), exit: codes.find((c) => c !== 0) ?? 0, specs: files };
+  let kdOk = false;
   if (kdHere) {
+    const before = findings.length;
     const k = runCmd(cmd.concat(kd.onlyArgs));
     const ko = (k.stdout ?? "") + (k.stderr ?? "");
     run.knownDefect = { passed: one(ko, rx(cfg.resultRegex.passed)), failed: one(ko, rx(cfg.resultRegex.failed)) + one(ko, rx(cfg.resultRegex.errors ?? "$^")) };
@@ -574,9 +622,17 @@ if ((flag("--run") || flag("--repeat")) && specs.length) {
     // Example E: it must fail on its ASSERTION. A crash (exception, undefined step, typo) proves nothing about the defect.
     const errors = one(ko, rx(cfg.resultRegex.errors ?? "$^")), crash = kd.crashRegex ? ko.match(rx(kd.crashRegex))?.[0] : null;
     if (errors > 0 || crash)
-      add("run", "known-defect-error", `a known-defect test fails by a crash, not on its assertion (${errors > 0 ? `errors=${errors}` : `"${crash}"`}). Fix the test so that it reaches the assertion and fails on the expected value from the AC.`);
+      add("run", "known-defect-error", `a known-defect test fails by a crash, not on its assertion (${errors > 0 ? `errors=${errors}` : `"${crash.trim()}"`}). Fix the test so that it reaches the assertion and fails on the expected value from the AC.`);
+    kdOk = findings.length === before;
   }
-  if (run.exit !== 0 || run.failed || run.passed === 0 || run.skipped || run.flaky)
+  // Zero passes are fine in one case only: every test in the files that ran is a known-defect test, and each of them
+  // failed on its assertion in the known-defect run. (Else a file with only a defect test could never be handed over.)
+  const onlyKd = kdOk && run.knownDefect.failed > 0 && runnable.every((f) => {
+    if (!existsSync(f)) return false;
+    const t = parseTests(f, readFileSync(f, "utf8")).tests;
+    return t.length > 0 && t.every((x) => x.kd);
+  });
+  if (run.exit !== 0 || run.failed || (run.passed === 0 && !onlyKd) || run.skipped || run.flaky)
     add("run", "fresh-run", `fresh run: passed=${run.passed} failed=${run.failed} skipped=${run.skipped} flaky=${run.flaky} exit=${run.exit}. ${out.trim().split("\n").slice(-6).join(" / ")}`);
 }
 

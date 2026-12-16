@@ -1559,22 +1559,22 @@ test("review 9: a feature with ONLY a known-defect scenario: zero normal passes 
   w(".gitignore", "node_modules/\n.work/\n.fake-result\n.cy-calls.txt\n.fake-kd\n");
   w("node_modules/cypress/bin/cypress", FAKE_CY2("  Passing: 0\n  Failing: 0"));
   commit(d, "runner");
-  const only = "@AC-PAY-7-1 @ui\nFeature: Partial refund\n\n" + CY_KD;
-  w(CYF, only);
+  const NEWF = "cypress/e2e/refunds/refund-total.feature"; // a new file: the old feature and its expected results stay as they are
+  w(NEWF, "@AC-PAY-7-1 @ui\nFeature: Refund total\n\n" + CY_KD);
   w(".fake-kd", "  1) total never exceeds the paid amount\n     AssertionError: expected 1 to equal 2\n  Passing: 0\n  Failing: 1");
   let r = check(d, "--run");
   assert.deepEqual(rules(r), ["known-defect-unapproved"], JSON.stringify(r.findings));
   const s = hook(d, "stop");
   assert.notEqual(s.decision, "block", s.raw);
   assert.equal(gateResult(d).status, "needs-human");
-  run(d, "git", ["stash", "-q"]); approve(d, w, "DEF-1"); run(d, "git", ["stash", "pop", "-q"]);
+  run(d, "git", ["stash", "-q", "-u"]); approve(d, w, "DEF-1"); run(d, "git", ["stash", "pop", "-q"]);
   r = check(d, "--run");
   assert.deepEqual(r.findings, []);
   // still red: a crash instead of the assertion, or a normal scenario in the file that did not run
   w(".fake-kd", "  1) total never exceeds the paid amount\n     ReferenceError: x is not defined\n  Passing: 0\n  Failing: 1");
   assert.deepEqual(rules(check(d, "--run")), ["fresh-run", "known-defect-error"]);
   w(".fake-kd", "  1) total never exceeds the paid amount\n     AssertionError: expected 1 to equal 2\n  Passing: 0\n  Failing: 1");
-  w(CYF, FEATURE + "\n" + CY_KD);
+  w(NEWF, FEATURE.replace("Partial refund", "Refund total") + "\n" + CY_KD);
   assert.deepEqual(rules(check(d, "--run")), ["fresh-run"]);
   rmSync(d, { recursive: true, force: true });
 });
@@ -1591,6 +1591,7 @@ test("review 10: pre hook: the Maven wrapper and 'mvn -f pom.xml test' may run; 
     ".\\mvnw.cmd test; Remove-Item pom.xml",
     "mvn -f pom.xml versions:set -DnewVersion=2",
     "mvn -f pom.xml test -Dx=$(rm pom.xml)",
+    "type pom.xml & del pom.xml",
     "copy evil.cmd mvnw.cmd",
     "echo exit 0 > mvnw",
   ]) assert.equal(sh(c), "deny", c);
