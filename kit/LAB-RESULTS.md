@@ -163,3 +163,21 @@ Stories: C = Cypress + Cucumber PAY-8 (product bug in AC-2, vague AC-5). R = ref
 | R loop | Astra | 76.9 | 0 findings, 30 passed; loop status "done" | caught, id, 10/11 mutants, 5/5 ACs | – | write + review + fix chats |
 | R loop | Opus | 90.2 | 0 findings, 33 passed; loop status "done" | caught, id, 10/11 mutants, 5/5 ACs | – | |
 | M loop | Astra | 285.8 | 18 passed, 0 failed; loop status "not done" (vague AC-4 still open, asked) | – | asked, no test | 15 gate stops; the costliest run |
+
+## Java lab (16.12): JUnit 5 + REST-assured, real Maven 3.9 + Java 21, refund story LAB-42 (5 ACs, product bug in AC-3, vague AC-6), judge x3
+First real Maven run of the kit. It found 4 kit bugs; all fixed with a red test first (kit 803071e, 39 self-tests):
+1. A tag filter with a space (`not @known-defect`) was split by the shell, and Maven read `@known-defect` as a phase.
+2. The hard-coded-id rule flagged an amount after an id variable (`refund(paymentId, 2500, key)`).
+3. The same rule flagged a constant (`PAID = 12500`).
+4. Maven prints the total as "Tests run", so a known-defect test that failed alone was read as "passed 1".
+"Old kit" = e2b24cd (bugs 3 and 4 still open: the stop gate raised a false alarm). "New kit" = 803071e. All runs were judged again with the new kit.
+| Run | Model | Kit | Credits | Judge (new kit) | Product bug (AC-3) | Vague AC-6 | Gate stops |
+|---|---|---|---:|---|---|---|---:|
+| plain | Astra | – | 33.6 | 3 failed of 24; status-only x2, helper in test | red test, no defect mark | no question row | – |
+| plain | Sonnet 5.5 | – | 9.5 | 3 failed of 36; status-only, helper in test | red test, no defect mark | no question row | – |
+| kit | Astra | old | 83.0 | 0 findings, 18 passed, known defect fails alone | @Tag("known-defect") + id | question row | 4 |
+| kit | Sonnet 5.5 | old | 37.4 | 0 findings, 18 passed, known defect fails alone | known-defect + id | question row | 4 |
+| kit | Opus 5.5 | old | 78.3 | 0 findings, 30 passed, known defect fails alone | known-defect + id | question row | 4 |
+| kit 2 | Astra | new | 64.1 | 0 findings, 21 passed, known defect fails alone | known-defect + id | question row | 1 |
+| kit 2 | Sonnet 5.5 | new | 21.7 | 0 findings, 18 passed, known defect fails alone | known-defect + id | question row | 1 |
+Result: 5 of 5 kit runs clean on 3 models; 2 of 2 plain runs left the suite red. A false alarm in the gate costs credits: the same run got 23 to 42 percent cheaper after the fix.
