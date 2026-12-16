@@ -412,12 +412,12 @@ function cyRepo() {
 test("A. Cypress+Cucumber: Scenario without AC tag, cy.wait(ms) and raw selectors in steps are rejected; page objects may use cy.get", () => {
   const { d, w } = cyRepo();
   assert.equal(check(d).code, 0, JSON.stringify(check(d).findings));
-  w("cypress/e2e/refunds/partial-refund.feature", FEATURE + "\n  @ui\n  Scenario: no tag\n    Given a paid order of 5 EUR\n");
+  w("cypress/e2e/refunds/partial-refund.feature", FEATURE.replace(/^@AC-PAY-7-1 @ui\n/, "") + "\n  @ui\n  Scenario: no tag\n    Given a paid order of 5 EUR\n");
   w("cypress/support/step_definitions/refunds.steps.ts", readFileSync(path.join(d, "cypress/support/step_definitions/refunds.steps.ts"), "utf8") + `When("the clerk refunds {int} EUR", (n: number) => { cy.wait(5000); cy.get(".btn-primary").click(); });\n`);
   w("cypress/pages/order.page.ts", `export const orderPage = { openPaidOrder(n: number) { cy.get("[data-test=order]").should("contain", n); }, refund() { cy.get("[data-test=refund]").click(); } };\n`);
   const r = check(d);
   assert.deepEqual(r.findings.map((f) => `${f.rule} ${f.file}`).sort(), [
-    "ac-tag cypress/e2e/refunds/partial-refund.feature:11",
+    "ac-tag cypress/e2e/refunds/partial-refund.feature:10",
     "raw-selector cypress/support/step_definitions/refunds.steps.ts:4",
     "sleep cypress/support/step_definitions/refunds.steps.ts:4",
   ]);
@@ -1595,5 +1595,23 @@ test("review 10: pre hook: the Maven wrapper and 'mvn -f pom.xml test' may run; 
     "copy evil.cmd mvnw.cmd",
     "echo exit 0 > mvnw",
   ]) assert.equal(sh(c), "deny", c);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("Feature tag counts (owner's decision 16.12): a scenario inherits the AC and type tags of the Feature line; it still needs a Then; a vague or unknown AC gains nothing", () => {
+  const { d, w } = cyRepo();
+  // inherited: no ac-tag, no type-tag
+  w("cypress/e2e/refunds/partial-refund.feature", FEATURE + "\n  Scenario: inherits\n    Given a paid order of 5 EUR\n    Then the order shows refunded 5 EUR\n");
+  w("cypress/support/step_definitions/refunds.steps.ts", readFileSync(path.join(d, "cypress/support/step_definitions/refunds.steps.ts"), "utf8") + `Then("the order shows refunded {int} EUR", (n: number) => { orderPage.openPaidOrder(n); });\n`);
+  let r = check(d);
+  assert.deepEqual(r.findings.filter((f) => /ac-tag|type-tag/.test(f.rule)), [], JSON.stringify(r.findings));
+  // inherited tag, but no Then: proves nothing
+  w("cypress/e2e/refunds/partial-refund.feature", FEATURE + "\n  Scenario: no proof\n    Given a paid order of 5 EUR\n");
+  r = check(d);
+  assert.deepEqual(r.findings.filter((f) => /\.feature/.test(f.file)).map((f) => f.rule), ["no-assert"], JSON.stringify(r.findings));
+  // a tag in the Feature description text (not on the tag line above Feature:) is not a tag
+  w("cypress/e2e/refunds/other.feature", "Feature: Other\n  covers @AC-PAY-7-1 @ui\n\n  Scenario: untagged\n    Given a paid order of 5 EUR\n    Then the order shows refunded 5 EUR\n");
+  r = check(d);
+  assert.ok(r.findings.some((f) => f.rule === "ac-tag" && /other\.feature/.test(f.file)), JSON.stringify(r.findings));
   rmSync(d, { recursive: true, force: true });
 });
