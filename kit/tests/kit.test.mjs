@@ -726,3 +726,22 @@ test("Java: an upper-case id constant and a quoted \"id\" parameter with a numbe
   assert.deepEqual(rules(check(d)), ["hard-data"]);
   rmSync(d, { recursive: true, force: true });
 });
+
+test("pre hook (re-review): redirect without a space, '..' segments and Windows-style paths under a folder that starts with 'n'", () => {
+  const top = mkdtempSync(path.join(tmpdir(), "kitq-"));
+  const d = path.join(top, "src", "new-tests");
+  mkdirSync(d, { recursive: true });
+  cpSync(path.join(kit, "common"), d, { recursive: true });
+  cpSync(path.join(kit, "typescript-cypress"), d, { recursive: true });
+  const pre = (toolName, a) => { const r = run(d, "node", ["scripts/kit/quality-gate.mjs", "pre"], JSON.stringify({ toolName, toolArgs: JSON.stringify(a) })); return /deny/.test(r.stdout) ? "deny" : "allow"; };
+  const win = (p) => path.join(d, p).replace(/\//g, "\\");
+  assert.equal(pre("shell", { command: "echo hi >app/x.html" }), "deny");
+  assert.equal(pre("shell", { command: "echo a 2>stories/s.md" }), "deny");
+  assert.equal(pre("edit", { path: "tests/../app/x.html" }), "deny");
+  assert.equal(pre("edit", { path: "././app/x.html" }), "deny");
+  assert.equal(pre("shell", { command: "rm tests/../app/x" }), "deny");
+  assert.equal(pre("edit", { path: win("cypress/e2e/pay/pay.feature") }), "allow");
+  assert.equal(pre("edit", { path: win("app/order.html") }), "deny");
+  assert.equal(pre("shell", { command: "echo ok > cypress/e2e/pay/notes.txt" }), "allow");
+  rmSync(top, { recursive: true, force: true });
+});
