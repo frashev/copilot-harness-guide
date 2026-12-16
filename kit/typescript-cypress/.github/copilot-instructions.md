@@ -17,7 +17,8 @@ Read `AGENTS.md` / `README.md` and the framework guidelines first. Before use, t
 3. Steps hold no raw selectors (`cy.get('.x')`), no `cy.request`, no fixed waits (`cy.wait(5000)`). Wait for a state: `cy.intercept(...).as('x')` + `cy.wait('@x')`, or `should()` on the element.
 4. Assert the exact expected value from the AC (`should('have.text', '40.00 EUR')`). `should('exist')` alone is not a check. API steps assert the body or schema, not only the status.
 5. Test data: create it in the test through a builder or the API client and use what it returns. No ids copied from a shared environment. No real personal data (names, e-mails, IBANs): generated values on `example.com`.
-6. Expected results are frozen. Product disagrees? Tag the scenario `@known-defect` and put `# known-defect: DEF-123 <one line>` as the first line under `Scenario:`. Never `@skip`, `@wip`, `@only`.
+6. Expected results are frozen. Product disagrees with the AC? Keep the expected value. Add `@known-defect` to the scenario's tag line and put `# known-defect: DEF-123 <one line>` as the first line under `Scenario:`. The check leaves such scenarios out of the must-pass run and runs them alone, where they must still fail. Never `@skip`, `@wip`, `@only`.
+7. Never change product code (`app/`, `src/`) to make a test pass. A test task reports defects; it does not fix them.
 
 ## Done means proof
 Finish only after `node scripts/kit/framework-check.mjs --run --repeat 3` is clean (it runs the changed features with `cypress run`). End with `AC | scenario | file | fresh-run result` and a "Not checked" list.

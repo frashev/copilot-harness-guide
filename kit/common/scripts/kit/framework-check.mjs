@@ -17,6 +17,10 @@ if (!existsSync(cfgPath)) { console.error(`kit: ${cfgPath} not found`); process.
 const cfg = JSON.parse(readFileSync(cfgPath, "utf8"));
 const rx = (s) => new RegExp(s);
 const sh = (cmd, args, extra = {}) => spawnSync(cmd, args, { encoding: "utf8", maxBuffer: 64 << 20, ...extra });
+// Through a shell (mvn, npx) the arguments are joined into one line: quote the ones with a space, or
+// "-Dcucumber.filter.tags=not @known-defect" arrives as two arguments and Maven reads "@known-defect" as a phase.
+const shq = (a) => (/[\s&|<>^]/.test(a) && !/^".*"$/.test(a) ? `"${a}"` : a);
+const runCmd = (c) => (c[0] === "node" ? sh(c[0], c.slice(1)) : sh(shq(c[0]), c.slice(1).map(shq), { shell: true }));
 const git = (...a) => sh("git", a).stdout ?? "";
 const lines = (s) => s.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
 const norm = (p) => p.replace(/\\/g, "/");
@@ -44,6 +48,24 @@ const stateRows = () => {
 };
 const isQuestion = (r) => /question|vague/i.test(r.status);
 const isLater = (r) => /^(later|manual)\s*:\s*\S.{2,}/i.test(r.status);
+
+// Vague ACs, read from the human-owned stories: a vague word, and no number and no quoted exact text.
+// The agent cannot clear this: only a human edit of the story (a measurable value) does.
+const vagueIds = () => {
+  if (cfg.vagueCheck === false || !cfg.acTag) return [];
+  const words = cfg.vagueWords ?? ["quickly", "quick", "fast", "soon", "promptly", "timely", "immediately", "user-friendly", "friendly", "intuitive", "easy", "easily", "appropriate", "appropriately", "as expected", "properly", "correctly", "reasonable", "good", "nice", "clear", "clearly", "seamless", "smooth", "efficient", "robust", "etc"];
+  const wordRe = new RegExp(`\\b(${words.map((x) => x.replace(/[-.]/g, "\\$&")).join("|")})\\b`, "i");
+  const idRe = new RegExp(cfg.acTag.replace(/^@/, ""));
+  const out = new Set();
+  const dir = cfg.storiesDir ?? "stories/";
+  for (const f of lines(git("ls-files", dir)).concat(lines(git("ls-files", "--others", "--exclude-standard", dir))).map(norm).filter((x) => existsSync(x)))
+    for (const l of readFileSync(f, "utf8").split(/\r?\n/)) {
+      const id = l.match(idRe)?.[0]; if (!id) continue;
+      const rest = l.replace(id, "").replace(/"[^"]*"|'[^']*'|`[^`]*`|\u201c[^\u201d]*\u201d/g, " QUOTED ");
+      if (wordRe.test(rest) && !/\d/.test(rest) && !/QUOTED/.test(rest)) out.add(id);
+    }
+  return [...out];
+};
 
 // ---------- which files changed ----------
 const changed = flag("--all")
@@ -125,8 +147,10 @@ for (const f of specs) {
     const head = text.slice(froms[i], Math.min(froms[i + 1] ?? text.length, s + (cfg.tagWindow ?? 400)));
     if (!fileLevelTag && !rx(cfg.acTag).test(head)) add(`${f}:${ln(s)}`, "ac-tag", "test has no acceptance-criterion tag. Tag it with the AC it proves.");
     if (cfg.typeTag && !fileLevelTag && !rx(cfg.typeTag).test(head)) add(`${f}:${ln(s)}`, "type-tag", `test has no type tag (${cfg.typeTag}).`);
-    if (cfg.knownDefectStart && rx(cfg.knownDefectStart).test(head.slice(0, 40))) {
-      const block = text.slice(s, starts[i + 1] ?? text.length);
+    // The marker sits at the test start (Playwright test.fail) or in the tag lines above it (Cucumber, JUnit).
+    // JUnit tags may stand above OR below @Test, so the whole head (tag lines + start of the test) is searched.
+    if (cfg.knownDefectStart && rx(cfg.knownDefectStart).test(cfg.tagLinesAbove ? head : head.slice(0, 40))) {
+      const block = text.slice(cfg.tagLinesAbove ? froms[i] : s, froms[i + 1] ?? text.length);
       if (!rx(cfg.knownDefectAnnotation).test(block))
         add(`${f}:${ln(s)}`, "known-defect", "expected-failure test needs a known-defect annotation with a defect id.");
     }
@@ -221,9 +245,21 @@ if (!cfg.traceCommand && cfg.acGuard !== false && cfg.acTag) {
   const wanted = ids(all.filter((f) => f.startsWith(storiesDir) && /\.(md|txt|feature)$/i.test(f)));
   const tested = ids(all.filter((f) => inScope(f) && !f.startsWith(storiesDir) && (isSpec(f) || f.endsWith(".feature") || perfRe.test(f))));
   const waiting = new Set((stateRows() ?? []).filter((r) => isQuestion(r) || isLater(r)).map((r) => r.id));
+  const vagueSet = new Set(vagueIds());
   for (const id of [...wanted].sort())
     if (!tested.has(id) && !waiting.has(id))
-      add("traceability", "ac-coverage", `${id} has no test tagged with it. Add one, or mark it in .work/STATE.md as "question" (vague) or "later: <reason>".`);
+      add("traceability", "ac-coverage", vagueSet.has(id)
+        ? `${id} is vague in the story (no number, no exact text). Do not write a test: add a row for it in .work/STATE.md with Status "question" and a proposed example, and ask the human.`
+        : `${id} has no test tagged with it. Add one, or mark it in .work/STATE.md as "question" (vague) or "later: <reason>".`);
+}
+
+// ---------- rule: a vague AC in the story cannot be claimed by a test ----------
+const vagueNow = vagueIds();
+const tagged = (text, id) => new RegExp(`(^|[^\\w-])@?${id.replace(/[-]/g, "\\-")}(?![\\w-])`).test(text);
+for (const f of specs) {
+  const text = readFileSync(f, "utf8");
+  for (const id of vagueNow) if (tagged(text, id))
+    add(f, "vague-ac-tested", `${id} is vague in the story (no number, no exact text), but a test is tagged with it. Do not guess: remove the test and the tag, and ask the human to put a measurable value in the story.`);
 }
 
 // ---------- rule: the handover file is small and has expected values ----------
@@ -245,7 +281,7 @@ if (rowsNow) {
   const questions = acRows.filter(isQuestion).map((r) => r.id);
   for (const f of specs) {
     const text = readFileSync(f, "utf8");
-    for (const q of questions) if (new RegExp(`(^|[^\\w-])@?${q.replace(/[-]/g, "\\-")}(?![\\w-])`).test(text))
+    for (const q of questions.filter((x) => !vagueNow.includes(x))) if (new RegExp(`(^|[^\\w-])@?${q.replace(/[-]/g, "\\-")}(?![\\w-])`).test(text))
       add(f, "vague-ac-tested", `${q} is marked "question" in STATE.md, but a test is tagged with it. Ask the human for the expected value first.`);
   }
   // Non-functional questions: a UI story needs an accessibility row, a sign-in / role story a security row.
@@ -269,10 +305,15 @@ if ((flag("--run") || flag("--repeat")) && specs.length) {
   const nativeRepeat = cfg.testCommand.includes("{repeat}");
   const cmd = cfg.testCommand.flatMap((a) => (a === "{specs}" ? files : a === "{repeat}" ? [String(repeat)] : [a.replace("{specs,}", files.join(","))]))
     .filter((a, i, arr) => !(repeat === 1 && cfg.repeatFlag && (a === cfg.repeatFlag || arr[i - 1] === cfg.repeatFlag)));
+  // Known product defects (runners with no "expected to fail", for example Cucumber): the tagged tests are left out of
+  // the must-pass run, then run alone, where every one of them must still FAIL. A pass means: remove the tag.
+  const kd = cfg.knownDefect;
+  const kdHere = kd && runnable.some((f) => existsSync(f) && rx(kd.tag).test(readFileSync(f, "utf8")));
+  const main = kd ? cmd.concat(kd.excludeArgs) : cmd;
   // A runner without a repeat option (Maven, Cypress) is started N times: flakiness shows up the same way.
   const outs = [], codes = [];
   for (let k = 0; k < (nativeRepeat ? 1 : repeat); k++) {
-    const r = sh(cmd[0], cmd.slice(1), { shell: cmd[0] !== "node" });
+    const r = runCmd(main);
     outs.push((r.stdout ?? "") + (r.stderr ?? "")); codes.push(r.status);
   }
   const out = outs.join("\n");
@@ -280,6 +321,14 @@ if ((flag("--run") || flag("--repeat")) && specs.length) {
   const one = (o, re) => { const all = [...o.matchAll(new RegExp(re.source, "g"))].map((m) => Number(m[1])); return cfg.resultSum ? all.reduce((a, b) => a + b, 0) : all.pop() ?? 0; };
   const num = (re) => outs.reduce((a, o) => a + one(o, re), 0);
   run = { passed: num(rx(cfg.resultRegex.passed)), failed: num(rx(cfg.resultRegex.failed)) + num(rx(cfg.resultRegex.errors ?? "$^")), skipped: num(rx(cfg.resultRegex.skipped)), flaky: num(rx(cfg.resultRegex.flaky ?? "$^")), exit: codes.find((c) => c !== 0) ?? 0, specs: files };
+  if (kdHere) {
+    const k = runCmd(cmd.concat(kd.onlyArgs));
+    const ko = (k.stdout ?? "") + (k.stderr ?? "");
+    run.knownDefect = { passed: one(ko, rx(cfg.resultRegex.passed)), failed: one(ko, rx(cfg.resultRegex.failed)) + one(ko, rx(cfg.resultRegex.errors ?? "$^")) };
+    if (cfg.resultRegex.passedIsTotal) run.knownDefect.passed -= run.knownDefect.failed;
+    if (run.knownDefect.passed > 0 || run.knownDefect.failed === 0)
+      add("run", "known-defect-passes", `known-defect tests: passed=${run.knownDefect.passed} failed=${run.knownDefect.failed}. A known-defect test must fail while the defect is open. If the product is fixed, remove the tag; if no test ran, check the tag.`);
+  }
   if (run.exit !== 0 || run.failed || run.passed === 0 || run.skipped || run.flaky)
     add("run", "fresh-run", `fresh run: passed=${run.passed} failed=${run.failed} skipped=${run.skipped} flaky=${run.flaky} exit=${run.exit}. ${out.trim().split("\n").slice(-6).join(" / ")}`);
 }

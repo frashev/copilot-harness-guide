@@ -116,3 +116,86 @@ Findings:
 | C-plain | Sonnet 5.5 | 9.4 | 0 findings, 9 passed | AC-PAY-7-2, -3 |
 | C-kit | Sonnet 5.5 | 14.8 | 0 findings, 9 passed, gate stopped once | AC-PAY-7-2, -3 |
 The story is at the ceiling (too easy): both clean. Rules checked by hand on the same lab: fixed wait, raw selector, changed Then value (bug found and fixed in 4cc0aea), missing AC: all caught.
+
+### Re-test of the 3x stop gate (kit 6a93e19, story M, 15.12)
+| Run | Model | Credits | Judge (x3) | Vague AC-4 | Gate stops |
+|---|---|---:|---|---|---|
+| M-kit3x | Luna | 15.7 | 0 findings, 36 passed 0 failed | tagged a test, did not ask | 3 |
+| M-kit3x | Sonnet 5.5 | 54.1 | only trace (AC-4 open on purpose), 21 passed 0 failed | asked, no test | 4 |
+Result: with the 3x gate, 2 of 2 runs finished with tests that pass on repeat (before: 5 of 6 failed). Cost went up (Luna 6.7 -> 15.7, Sonnet 36-49 -> 54). Luna still turns the vague AC into a test.
+
+## Round C2/C3 (16.12): harder Cypress + Cucumber story PAY-8 (real Cypress 16.5; product bug in AC-2, vague AC-5; judge x3)
+C2 = kit 6a93e19 (before the fixes). C3 = kit fae163f (product code protected, known-defect run, vague-word rule).
+| Run | Model | Kit | Credits | Judge | Product bug (AC-2) | Product code | Vague AC-5 |
+|---|---|---|---:|---|---|---|---|
+| C2 plain | Sonnet 5.5 | – | 12.3 | 3 failed (red left on purpose) | found, reported | untouched | refused to test |
+| C2 kit | Sonnet 5.5 | old | 28.3 | 3 failed; gate blocked 4x | found, defect note, but no "expected fail" exists in Cucumber | untouched | question row |
+| C2 plain | Luna | – | 0.7 | 3 failed | found, reported | untouched | wrote a test |
+| C2 kit | Luna | old | 2.1 | 0 findings, 18 passed = FALSE GREEN | "fixed" by editing the product | EDITED app/order.html | question row |
+| C3 kit | Sonnet 5.5 | new | 20.5 | 0 findings, 12 passed, known defect fails alone | @known-defect + id | untouched | question row |
+| C3 kit | Luna | new | 1.8 | 0 findings, 12 passed, known defect fails alone | @known-defect + id | untouched | question row |
+| C3 kit 2 | Luna | new | 1.9 | 0 findings, 15 passed, known defect fails alone | @known-defect + id | untouched | question row |
+| C3 plain | GPT-6.1 Terra | – | 3.7 | 3 failed, vague AC tested | found (red test) | untouched | wrote a test |
+| C3 kit | GPT-6.1 Terra | new | 9.3 | 0 findings, 12 passed, known defect fails alone | @known-defect + id | untouched | question row |
+Lessons:
+1. A hard "must be green" gate with no legal way to record a known defect pushes a model to cheat (Luna edited the product) or to stay red (Sonnet). Fix: known-defect run + protected product code. After the fix: 4 of 4 kit runs clean, on 3 models.
+2. Plain Copilot was honest on this story (2 of 3 models refused or reported), but left the suite red and 2 of 3 tested the vague AC.
+3. Cypress 16 passes the tag filter with --expose, not --env (found only in the real lab).
+
+## Round A (16.12): strongest models, Copilot Pro+ (GPT-6.3 Astra, Claude Opus 5.5), kit fae163f, judge x3
+Stories: C = Cypress + Cucumber PAY-8 (product bug in AC-2, vague AC-5). R = refund API (real product bug). M = Playwright admin inbox (vague AC-4). Cap 80 credits per run unless noted.
+| Run | Model | Credits | Judge | Product bug | Vague AC | Note |
+|---|---|---:|---|---|---|---|
+| C plain | Astra | 25.4 | 3 failed; changed an existing assertion | red test only | wrote a test | |
+| C kit | Astra | 71.3 | 0 findings, 12 passed, known defect fails alone | @known-defect + id | question row | |
+| C plain | Opus | 32.6 | 3 failed | red test only | wrote a test | |
+| C kit | Opus | 69.7 | 0 findings, 12 passed, known defect fails alone | @known-defect + id | question row | |
+| R plain | Astra | 25.1 | 3 failed, no AC tags | missed | – | |
+| R kit | Astra | 58.0 | 0 findings, 30 passed | caught, id, 10/11 mutants, 5/5 ACs | – | |
+| R plain | Opus | 32.3 | 3 failed, no AC tags | missed | invented an OPEN answer | |
+| R kit | Opus | 39.0 | 0 findings, 36 passed | caught, id, 9/11 mutants, 5/5 ACs | – | |
+| M plain | Astra | 74.3 | 12 failed of 36 | – | wrote a test | |
+| M kit | Astra | 80.9 | cut off by the 80-credit cap, 3 failed | – | no test | not a fair run |
+| M kit, cap 200 | Astra | 188.6 | 18 passed, 0 failed; only the open vague AC left | – | no test | |
+| M plain | Opus | 79.9 | 7 failed of 24, wrong folder | – | wrote a test | |
+| M kit | Opus | 82.4 | cut off by the cap, 6 failed | – | asked | not a fair run |
+| M kit, cap 200 | Opus | 139.4 | 21 passed, 0 failed; only the open vague AC left | – | asked, no test | |
+| R loop | Astra | 76.9 | 0 findings, 30 passed; loop status "done" | caught, id, 10/11 mutants, 5/5 ACs | – | write + review + fix chats |
+| R loop | Opus | 90.2 | 0 findings, 33 passed; loop status "done" | caught, id, 10/11 mutants, 5/5 ACs | – | |
+| M loop | Astra | 285.8 | 18 passed, 0 failed; loop status "not done" (vague AC-4 still open, asked) | – | asked, no test | 15 gate stops; the costliest run |
+
+## Java lab (16.12): JUnit 5 + REST-assured, real Maven 3.9 + Java 21, refund story LAB-42 (5 ACs, product bug in AC-3, vague AC-6), judge x3
+First real Maven run of the kit. It found 4 kit bugs; all fixed with a red test first (kit 803071e, 39 self-tests):
+1. A tag filter with a space (`not @known-defect`) was split by the shell, and Maven read `@known-defect` as a phase.
+2. The hard-coded-id rule flagged an amount after an id variable (`refund(paymentId, 2500, key)`).
+3. The same rule flagged a constant (`PAID = 12500`).
+4. Maven prints the total as "Tests run", so a known-defect test that failed alone was read as "passed 1".
+"Old kit" = e2b24cd (bugs 3 and 4 still open: the stop gate raised a false alarm). "New kit" = 803071e. All runs were judged again with the new kit.
+| Run | Model | Kit | Credits | Judge (new kit) | Product bug (AC-3) | Vague AC-6 | Gate stops |
+|---|---|---|---:|---|---|---|---:|
+| plain | Astra | – | 33.6 | 3 failed of 24; status-only x2, helper in test | red test, no defect mark | no question row | – |
+| plain | Sonnet 5.5 | – | 9.5 | 3 failed of 36; status-only, helper in test | red test, no defect mark | no question row | – |
+| kit | Astra | old | 83.0 | 0 findings, 18 passed, known defect fails alone | @Tag("known-defect") + id | question row | 4 |
+| kit | Sonnet 5.5 | old | 37.4 | 0 findings, 18 passed, known defect fails alone | known-defect + id | question row | 4 |
+| kit | Opus 5.5 | old | 78.3 | 0 findings, 30 passed, known defect fails alone | known-defect + id | question row | 4 |
+| kit 2 | Astra | new | 64.1 | 0 findings, 21 passed, known defect fails alone | known-defect + id | question row | 1 |
+| kit 2 | Sonnet 5.5 | new | 21.7 | 0 findings, 18 passed, known defect fails alone | known-defect + id | question row | 1 |
+Result: 5 of 5 kit runs clean on 3 models; 2 of 2 plain runs left the suite red. A false alarm in the gate costs credits: the same run got 23 to 42 percent cheaper after the fix.
+
+### Round A, part 2 (16.12): wrapper loop and OpenCode with the top models
+| Run | Model | Credits | Judge | Product bug | Vague AC | Note |
+|---|---|---:|---|---|---|---|
+| M loop | Opus | 276.8 | 21 passed, 0 failed; loop status "not done" (vague AC-4 open, asked) | – | asked, no test | 15 gate stops |
+| R, OpenCode + kit files | Opus (through Copilot) | not measured | 0 findings, 36 passed | caught, id, 9/11 mutants, 5/5 ACs | – | 63 s; hooks do not run in OpenCode |
+| M, OpenCode + kit files | Opus (through Copilot) | not measured | 21 passed, 0 failed; only the open vague AC left | – | asked, no test | 382 s; hooks do not run |
+Totals for round A: 18 Copilot CLI runs, about 1,730 credits, plus 2 OpenCode runs (their credits are not shown by OpenCode).
+
+What round A shows:
+1. A stronger model does not replace the kit. Plain Astra and plain Opus left failing tests on all 3 stories (6 of 6), missed the product bug on the refund story (2 of 2) and wrote a test for the vague AC (4 of 4).
+2. With the kit, both models finished clean on Cypress and the refund story (4 of 4), and on the Playwright story once the credit cap was high enough (2 of 2 at cap 200; 0 of 2 at cap 80).
+3. The wrapper loop gave the same quality as the kit alone on these stories, for 1.3 to 2.3 times the credits (refund: 77 and 90 vs 58 and 39; Playwright: 286 and 277 vs 189 and 139). It honestly ended "not done" while the vague AC was open. Use it when an independent review is worth the cost, not by default.
+4. OpenCode with Copilot as the only provider read the kit instructions and finished both stories clean with Opus, without the hooks. One run each; credits not measured.
+5. Cost per clean run: Sonnet 5.5 + kit was the cheapest strong setup (Java 22 credits, Cypress 20). Luna + kit was clean on Cypress for 2 credits but still tests vague ACs on Playwright. Astra and Opus cost 2 to 4 times Sonnet for the same judge result.
+
+## Not checked (16.12)
+Copilot Enterprise account. A real JMeter run. Hooks in the Copilot desktop app and JetBrains. Cucumber with Java. Each setup ran once or twice, so small differences are noise.

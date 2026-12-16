@@ -22,7 +22,7 @@ The only AI service that sees your code is GitHub Copilot itself. The kit makes 
 ```
 git clone https://github.com/frashev/copilot-harness-guide.git
 cd copilot-harness-guide
-node --test --test-reporter=tap kit\tests\kit.test.mjs   # expect: pass 32, fail 0
+node --test --test-reporter=tap kit\tests\kit.test.mjs   # expect: pass 44, fail 0
 ```
 Then follow `kit/work-laptop/START-HERE.md`.
 

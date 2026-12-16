@@ -28,12 +28,25 @@ if (mode === "pre") {
     const writeVerb = /\brm\b|\bdel\b|Remove-Item|Set-Content|Add-Content|Out-File|\bmv\b|Move-Item|Copy-Item|\bcp\b|sed\s+-i|>\s*\S|git\s+(checkout|restore|rm)\b/i;
     // Edit tools: judge only the files being written, not text that merely mentions a path
     // (a STATE.md that says "Story: story.md" is fine). Shell: judge write commands.
-    const nargs = args.replace(/\\n/g, "\n").replace(/\\+/g, "/"); // Windows paths and JSON escapes -> forward slashes
+    // Drop the repo's own path first (any separator style, any letter case), so a folder ABOVE the repo
+    // (C:\src\my-tests, /app/...) is never mistaken for a protected folder inside it. Then: JSON escapes and
+    // Windows separators -> forward slashes.
+    const esc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const segs = process.cwd().split(/[\\/]+/).filter(Boolean);
+    const cwdRe = segs.length ? new RegExp(`(?<![\\w.\\-/\\\\])[\\\\/]*${segs.map(esc).join("[\\\\/]+")}(?:[\\\\/]+|(?![\\w.\\-]))`, "gi") : null;
+    const nargs = (cwdRe ? args.replace(cwdRe, "") : args).replace(/\\n/g, "\n").replace(/\\+/g, "/");
+    // "./x" and "a/../x" are the same file as "x".
+    const flat = (t) => { let o = t, prev; do { prev = o; o = o.replace(/(^|[^\w.\-])\.\//g, "$1").replace(/[^\s"'/<>=|&;:(]+\/\.\.\//g, ""); } while (o !== prev); return o; };
     const targets = [...nargs.matchAll(/\*\*\* (?:Update|Add|Delete) File: ([^\\"\n]+)|"(?:path|file|filePath|file_path)"\s*:\s*"([^"]+)"|\\"(?:path|file|filePath|file_path)\\"\s*:\s*\\"([^\\"]+)/g)]
-      .map((m) => (m[1] ?? m[2] ?? m[3]).trim().replace(/\\\\/g, "/").replace(/\\/g, "/"));
+      .map((m) => flat((m[1] ?? m[2] ?? m[3]).trim().replace(/\\+/g, "/")));
+    const shellText = flat(nargs);
     for (const p of cfg.protected ?? []) {
       if (!nargs.includes(p)) continue;
-      const hit = isShell ? writeVerb.test(args) : targets.length ? targets.some((t) => t === p || t.startsWith(p) || t.endsWith("/" + p) || t.includes("/" + p)) : true;
+      // Seen from the repo root, a path is protected when it starts with the entry. A path that is still absolute
+      // (or climbs out with "..") after the repo's own path was removed cannot be placed: stay strict there.
+      const loose = (t) => /^([A-Za-z]:)?\/|^\.\.\//.test(t);
+      const inShell = new RegExp(`(^|[^\\w./\\-])${esc(p)}|(^|[^\\w.\\-])(([A-Za-z]:)?/|\\.\\./)[^\\s"']*/${esc(p)}`).test(shellText);
+      const hit = isShell ? writeVerb.test(args) && inShell : targets.length ? targets.some((t) => t === p || t.startsWith(p) || (loose(t) && t.includes("/" + p))) : true;
       if (hit) deny(`Kit rule: ${p} is human-owned (stories, gate, config). Do not change it; ask the human.`);
     }
     if (/\.(only|skip|fixme)\(|waitForTimeout\(|Thread\.sleep\(|@Disabled|@Ignore/.test(args) && /spec|Test\.java|IT\.java|\.feature/.test(args))

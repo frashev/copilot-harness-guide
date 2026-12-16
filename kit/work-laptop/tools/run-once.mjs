@@ -94,7 +94,9 @@ const cfg = existsSync(mine) ? mine : path.join(kit, stack, "kit.config.json");
 const fcRun = sh(work, process.execPath, [path.join(kit, "common", "scripts", "kit", "framework-check.mjs"), "--config", cfg, "--base", "kit-base", "--run", "--repeat", "3", "--json"]);
 writeFileSync(path.join(runDir, "framework-check.json"), fcRun.stdout || "");
 writeFileSync(path.join(runDir, "git-status.txt"), git(work, "status", "--short").stdout || "");
-const diff = git(work, "diff", "kit-base").stdout || "";
+git(work, "add", "-A"); // so that NEW files are in the diff too
+const diff = git(work, "diff", "--cached", "kit-base").stdout || "";
+git(work, "reset", "-q");
 writeFileSync(path.join(runDir, "diff.patch"), diff);
 const acTags = [...new Set(diff.match(new RegExp(`AC-${storyId}-\\d+`, "g")) || [])].sort();
 const gateLog = path.join(work, ".work", "gate-log.jsonl");

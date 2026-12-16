@@ -21,7 +21,8 @@
     "kit.config.json",
     "pom.xml",
     "build.gradle",
-    "azure-pipelines.yml"
+    "azure-pipelines.yml",
+    "src/main/"
   ],
   "testStart": "(@Test\\b|^[ \\t]*Scenario( Outline)?:)",
   "tagWindow": 300,
@@ -29,7 +30,7 @@
   "acTag": "AC-[A-Z]+-\\d+-\\d+",
   "typeTag": null,
   "fileTagBlock": "^\\s*@AC-[A-Z]+-\\d+-\\d+.*\\n\\s*Feature:",
-  "knownDefectStart": null,
+  "knownDefectStart": "@known-defect|@Tag\\(\"known-defect\"\\)",
   "forbiddenInSpecs": [
     {
       "id": "skip",
@@ -63,7 +64,7 @@
     },
     {
       "id": "hard-data",
-      "re": "\\b[A-Za-z]*(?:Id|ID|_id|\\bid)\\b\\W{1,4}\\d{3,}L?\\b",
+      "re": "(?:\\b(?:[a-z][A-Za-z]*(?:Id|ID)|\\w+_id|[A-Z][A-Z0-9_]*_ID|id|ID)\\b[\"']?\\s*(?:=|:|\\()|[\"'](?:id|\\w+Id|\\w+_id)[\"']\\s*,)\\s*[\"']?\\d{3,}L?\\b",
       "why": "hard-coded id from a shared environment. Create the data in the test (builder or API) and use what it returns."
     }
   ],
@@ -78,6 +79,7 @@
     "-B",
     "test",
     "-Dsurefire.rerunFailingTestsCount=0",
+    "-Dsurefire.failIfNoSpecifiedTests=false",
     "-Dtest={specs,}"
   ],
   "testTarget": {
@@ -87,6 +89,7 @@
   "repeatFlag": null,
   "resultRegex": {
     "passed": "Tests run: (\\d+)",
+    "passedIsTotal": true,
     "failed": "Failures: (\\d+)",
     "skipped": "Skipped: (\\d+)",
     "errors": "Errors: (\\d+)"
@@ -94,5 +97,17 @@
   "statusOnly": {
     "status": "statusCode\\(\\s*2\\d\\d\\s*\\)|(?:statusCode|getStatusCode)\\(\\)\\)\\s*\\.isEqualTo\\(\\s*2\\d\\d",
     "body": "\\.body\\(|JsonSchema|jsonPath\\(|\\.as\\(|extract\\(\\)|getBody|\\.path\\("
+  },
+  "knownDefectAnnotation": "known-defect:\\s*[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\\d+",
+  "knownDefect": {
+    "tag": "@known-defect|@Tag\\(\"known-defect\"\\)",
+    "excludeArgs": [
+      "-DexcludedGroups=known-defect",
+      "-Dcucumber.filter.tags=not @known-defect"
+    ],
+    "onlyArgs": [
+      "-Dgroups=known-defect",
+      "-Dcucumber.filter.tags=@known-defect"
+    ]
   }
 }

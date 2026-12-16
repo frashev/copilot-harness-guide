@@ -18,6 +18,10 @@ Status: **draft, lab-tested on a copy of an ado-playwright framework.** TypeScri
 | E | Risk order: STATE.md rows carry H/M/L; an H AC can never wait as `later` | `risk` |
 | F | Non-functional: UI story -> `NFR-A11Y` question row; sign-in or role story -> `NFR-SEC` question row; no invented test | `nfr-question` |
 
+**Vague-word rule (16.12):** the check reads the story. An AC with a vague word (`vagueWords` in the config: quickly, soon, user-friendly, appropriate, as expected ...) and no number or quoted exact text cannot be claimed by a test (`vague-ac-tested`); it needs a `question` row instead. Only a human edit of the story clears it. Reason: in the Pro round, Luna tagged a test on the vague AC in 3 of 5 kit runs.
+
+**Known defects without "expected to fail" (16.12):** Cucumber and JUnit have no `test.fail()`. A scenario tagged `@known-defect` with `# known-defect: <ID>` is left out of the must-pass run (`knownDefect.excludeArgs`) and run alone, where it must still fail (`known-defect-passes` if it does not). **Product code is protected** (`app/`, `src/`, `src/main/` in `protected`): in round C2 one kit run fixed the product to get green. The Java part was run with real Maven 3.9 on 16.12 (JUnit tags; Cucumber with Java not run).
+
 The stop gate re-runs the changed tests **3 times** (`gateRepeat`), because in the Pro round 2 kit runs finished with a test that failed only on repeat. Runners without a repeat flag (Maven, Cypress) are started 3 times.
 
 ## The 3 approved examples (frozen; only the human owner changes them)
@@ -68,3 +72,9 @@ See `LAB-RESULTS.md` for every run with numbers.
 - Exact global counts (unread count, list length) are flaky under parallel runs; the check's 3x repeat finds this.
 - The loop re-checks with 3 repeats: one green run is not proof (a loop run said "done" with a flaky count test that failed 3 of 30 on repeat).
 - Copilot CLI sometimes hangs in its `run_dynamic_workflow` tool (1 of 11 runs). Use `--max-ai-credits` and a time limit on unattended runs.
+
+## Checked with real runners (16.12)
+- Java: Maven 3.9 + Java 21, JUnit 5 + REST-assured. The known-defect run uses `-DexcludedGroups` / `-Dgroups` (JUnit tags) and the Cucumber tag filter. Cucumber with Java was not run.
+- Cypress 16.5 + Cucumber preprocessor: tag filter through `--expose`.
+- Give a large story a credit cap of about 200 (`--max-credits 200` in `run-once.mjs`): at 80 a strong model was cut off before green.
+- OpenCode (`kit/opencode/opencode.json`, Copilot as the only provider) reads the instructions but does not run the hooks: run `node scripts/kit/framework-check.mjs --run --repeat 3` yourself, or keep the same check in CI.
