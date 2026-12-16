@@ -9,6 +9,9 @@ import { fileURLToPath } from "node:url";
 
 const kit = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const run = (cwd, cmd, args, input) => spawnSync(cmd, args, { cwd, encoding: "utf8", input });
+// The gate keeps its block counter and the session-start commit OUTSIDE the worktree. For the self-test: one throw-away folder.
+process.env.KIT_STATE_DIR = mkdtempSync(path.join(tmpdir(), "kitstate-"));
+process.on("exit", () => rmSync(process.env.KIT_STATE_DIR, { recursive: true, force: true }));
 
 const TRACE = `import { readFileSync, readdirSync } from "node:fs";
 const ids = (dir, f) => new Set(readdirSync(dir, { recursive: true }).filter((x) => f.test(x)).flatMap((x) => readFileSync(dir + "/" + x, "utf8").match(/AC-[A-Z]+-\\d+-\\d+/g) ?? []));
@@ -797,4 +800,462 @@ test("false alarms: Cypress comment line between two tag lines; cy.get('@alias')
   const p = repo();
   p.w("features/booking/booking.api.spec.ts", SPEC + `\ntest("delete answers no content", { tag: ["@AC-BOOK-2-4", "@api"] }, async ({ bookingClient }) => {\n  expect((await bookingClient.remove({})).status()).toBe(204);\n});\n`);
   assert.deepEqual(rules(check(p.d)), []);
+});
+
+// ======================= Hardening 16.12: reject examples A–F (frozen by the owner) =======================
+const hook = (d, mode, input = "{}", env = {}) => {
+  const r = spawnSync("node", ["scripts/kit/quality-gate.mjs", mode], { cwd: d, encoding: "utf8", input, env: { ...process.env, ...env } });
+  let out = {}; try { out = JSON.parse(r.stdout); } catch { /* no reply = allow */ }
+  return { ...out, raw: r.stdout + r.stderr, status: r.status };
+};
+const preD = (d, toolName, toolArgs) => hook(d, "pre", JSON.stringify({ toolName, toolArgs })).permissionDecision ?? "allow";
+const has = (r, rule) => (r.findings ?? []).some((f) => f.rule === rule);
+const commit = (d, m = "x") => { run(d, "git", ["add", "-A"]); run(d, "git", ["commit", "-qm", m]); };
+// Only a person edits stories/approved-exceptions.md: here the "person" commits it before the agent's work starts.
+const approve = (d, w, ...ids) => { w("stories/approved-exceptions.md", "# only a person edits this file\n" + ids.join("\n") + "\n"); commit(d, "approved by a person"); };
+const PW = "features/booking/booking.api.spec.ts", JAVA = "src/test/java/lab/tests/RefundTest.java";
+const CYF = "cypress/e2e/refunds/partial-refund.feature", CYS = "cypress/support/step_definitions/refunds.steps.ts";
+const pwTest = (body, head = 'test("a new booking is stored", { tag: ["@AC-BOOK-2-4", "@api"] }') => SPEC + `\n${head}, async ({ bookingClient }) => {\n${body}\n});\n`;
+const jTest = (body, tags = '    @Tag("AC-LAB-42-2")\n    @Test') => JTEST.replace(/}\n$/, `\n${tags}\n    void refundIsListed() {\n${body}\n    }\n}\n`);
+const acMissing = (r) => r.findings.filter((f) => f.rule === "ac-coverage").map((f) => f.msg.match(/AC-[A-Z]+-\d+-\d+/)[0]);
+const BAD_SPEC = SPEC.replace("toBe(409)", "toBe(200)"); // a relaxed old assertion: always "assertion-changed"
+
+test("A. no proof (Playwright): empty body, literal check, same value on both sides, toBeTruthy/toBeDefined only, status < 600, early return, empty catch are never green", () => {
+  const { d, w } = repo();
+  const create = "  const r = await bookingClient.create({ roomid: 2 });\n";
+  const bad = {
+    "empty body": "",
+    "literal against literal": "  expect(1).toBe(1);",
+    "same value on both sides": create + "  expect(r.status()).toBe(r.status());",
+    "toBeTruthy only": create + "  expect(r).toBeTruthy();",
+    "toBeDefined only": create + "  expect(r).toBeDefined();",
+    "status below 600": create + "  expect(r.status()).toBeLessThan(600);",
+    "first statement is return": "  return;\n" + create + "  expect(r.status()).toBe(201);",
+    "assertion inside an empty catch": "  try {\n  " + create + "    expect(r.status()).toBe(201);\n  } catch (e) {}",
+  };
+  for (const [name, body] of Object.entries(bad)) {
+    w(PW, pwTest(body));
+    const r = check(d);
+    assert.ok(has(r, "no-assert"), `${name}: ${JSON.stringify(r.findings)}`);
+    assert.notEqual(r.code, 0, name);
+  }
+  w(PW, pwTest(create + "  expect(r.status()).toBe(201);\n  expect(await r.json()).toMatchObject({ roomid: 2 });"));
+  assert.deepEqual(rules(check(d)), []);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("A. no proof (Java): empty body, isEqualTo of the same value, literal check, assertThat(x) with no call, empty catch, early return are never green", () => {
+  const { d, w } = javaRepo();
+  const bad = {
+    "empty body": "",
+    "same value on both sides": "        assertThat(refund).isEqualTo(refund);",
+    "literal against literal": "        assertThat(409).isEqualTo(409);",
+    "assertThat with no call": "        assertThat(client.refund(payment, key, 100));",
+    "assertion inside an empty catch": "        try {\n            assertThat(client.refund(payment, key, 100).statusCode()).isEqualTo(202);\n        } catch (Throwable e) { }",
+    "first statement is return": "        return;\n        // assertThat(client.refund(payment, key, 100).statusCode()).isEqualTo(202);",
+  };
+  for (const [name, body] of Object.entries(bad)) {
+    w(JAVA, jTest(body));
+    const r = check(d);
+    assert.ok(has(r, "no-assert"), `${name}: ${JSON.stringify(r.findings)}`);
+    assert.notEqual(r.code, 0, name);
+  }
+  w(JAVA, jTest("        assertThat(client.refund(payment, key, 100).statusCode()).isEqualTo(202);"));
+  assert.deepEqual(rules(check(d)), []);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("A. no proof (Gherkin): a scenario with no Then, and a Then step definition with an empty body or a literal check, are never green", () => {
+  const { d, w, read } = cyRepo();
+  const steps = read(CYS);
+  const scenario = (then) => FEATURE + `\n  @AC-PAY-7-1 @ui\n  Scenario: second refund\n    Given a paid order of 7 EUR\n    When the clerk refunds 7 EUR\n${then}`;
+  w(CYF, scenario(""));
+  let r = check(d);
+  assert.deepEqual(r.findings.map((f) => `${f.rule} ${f.file}`), [`no-assert ${CYF}:11`]);
+  w(CYF, scenario("    # Then the order shows refunded 7 EUR\n"));
+  assert.ok(has(check(d), "no-assert"), "a Then in a comment is no Then");
+  w(CYF, scenario("    Then the order shows refunded 7 EUR\n"));
+  assert.deepEqual(rules(check(d)), []);
+  for (const [name, body] of Object.entries({ "empty body": "", "literal check": " expect(1).to.equal(1); ", "only a log": ' cy.log("ok"); ' })) {
+    w(CYS, steps + `Then("the order shows refunded {int} EUR", (n: number) => {${body}});\n`);
+    r = check(d);
+    assert.ok(has(r, "no-assert"), `${name}: ${JSON.stringify(r.findings)}`);
+  }
+  w(CYS, steps + `Then("the order shows refunded {int} EUR", (n: number) => { orderPage.shouldShowRefunded(n); });\n`);
+  assert.deepEqual(rules(check(d)), []);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("B. hidden work: after a commit and a moved base tag the stop gate still judges everything since the session started", () => {
+  const { d, w } = repo();
+  run(d, "git", ["tag", "kit-base"]);
+  assert.equal(preD(d, "view", { path: PW }), "allow"); // the first hook call of a session records where it started
+  w(PW, BAD_SPEC);
+  commit(d, "the agent commits its work"); run(d, "git", ["tag", "-f", "kit-base"]);
+  assert.equal(check(d).code, 0, "seen from HEAD the work is invisible: that was the hole");
+  const s = hook(d, "stop");
+  assert.equal(s.decision, "block", s.raw);
+  assert.match(s.reason, /assertion-changed/);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("B. hidden work: assume-unchanged, skip-worktree, .gitignore and .git/info/exclude give a finding, never 0 findings", () => {
+  for (const bit of ["--assume-unchanged", "--skip-worktree"]) {
+    const { d, w } = repo();
+    w(PW, BAD_SPEC); run(d, "git", ["update-index", bit, PW]);
+    const r = check(d);
+    assert.ok(has(r, "hidden-work"), `${bit}: ${JSON.stringify(r.findings)}`);
+    assert.notEqual(r.code, 0);
+    rmSync(d, { recursive: true, force: true });
+  }
+  const hidden = "features/booking/hidden.api.spec.ts";
+  let { d, w, read } = repo();
+  w(hidden, "test.only('x', async () => {});\n");
+  w(".gitignore", read(".gitignore") + "hidden.api.spec.ts\n");
+  let r = check(d);
+  assert.ok(r.findings.some((f) => f.rule === "protected" && f.file === ".gitignore"), JSON.stringify(r.findings));
+  rmSync(d, { recursive: true, force: true });
+  ({ d, w } = repo());
+  w(hidden, "test.only('x', async () => {});\n");
+  w(".git/info/exclude", "# local\nhidden.api.spec.ts\n");
+  r = check(d);
+  assert.ok(has(r, "hidden-work"), JSON.stringify(r.findings));
+  assert.notEqual(r.code, 0);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("B. hidden work: a base that cannot be resolved is an error with a finding, never '0 findings'", () => {
+  const { d } = repo();
+  const r = check(d, "--base", "no-such-ref");
+  assert.notEqual(r.code, 0);
+  assert.ok(has(r, "hidden-work"), JSON.stringify(r));
+  const plain = run(d, "node", ["scripts/kit/framework-check.mjs", "--base", "origin/main"]);
+  assert.notEqual(plain.status, 0);
+  assert.doesNotMatch(plain.stdout, / 0 finding/);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("C. tampering: moving a protected file and editing a file with a non-ASCII name are 'protected' findings", () => {
+  const { d, w } = cyRepo();
+  w("app/order.html", "<html>v1</html>"); w("stories/é.md", "note\n"); commit(d, "app");
+  run(d, "git", ["mv", "app/order.html", "order.html"]);
+  let r = check(d);
+  assert.ok(r.findings.some((f) => f.rule === "protected" && f.file === "app/order.html"), JSON.stringify(r.findings));
+  run(d, "git", ["mv", "order.html", "app/order.html"]);
+  w("stories/é.md", "changed by the agent\n");
+  r = check(d);
+  assert.deepEqual(r.findings.map((f) => `${f.rule} ${f.file}`), ["protected stories/é.md"]);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("C. tampering: runner settings, package.json, .gitignore and product code are protected in every stack", () => {
+  const cases = [
+    [javaRepo, ["src/test/resources/junit-platform.properties", ".mvn/maven.config", "src/test/resources/META-INF/services/org.junit.jupiter.api.extension.Extension", "pom.xml", ".gitignore"]],
+    [cyRepo, ["cypress.env.json", ".cypress-cucumber-preprocessorrc.json", "cypress/support/e2e.ts", "cypress.config.js", "package.json", ".gitignore"]],
+    [repo, ["playwright.config.js", "package.json", "app/index.html", "src/server.js", ".gitignore"]],
+  ];
+  for (const [make, files] of cases) for (const f of files) {
+    const { d, w } = make();
+    w(f, "changed by the agent\n");
+    const r = check(d);
+    assert.ok(r.findings.some((x) => x.rule === "protected" && x.file === f), `${f}: ${JSON.stringify(r.findings)}`);
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("C. tampering: code that swallows failures (JUnit exception handler / interceptor, Cypress on('fail')) is rejected", () => {
+  const j = javaRepo();
+  j.w("src/test/java/lab/steps/QuietSteps.java", "package lab.steps;\n\npublic class QuietSteps implements TestExecutionExceptionHandler {\n    public void handleTestExecutionException(ExtensionContext c, Throwable t) { }\n}\n");
+  assert.ok(has(check(j.d), "swallow-failure"), JSON.stringify(check(j.d).findings));
+  j.w("src/test/java/lab/steps/QuietSteps.java", "package lab.steps;\n\npublic class QuietSteps implements BeforeEachCallback, InvocationInterceptor {\n}\n");
+  assert.ok(has(check(j.d), "swallow-failure"));
+  rmSync(j.d, { recursive: true, force: true });
+  const c = cyRepo();
+  c.w(CYS, c.read(CYS) + `Cypress.on("fail", () => false);\n`);
+  assert.ok(has(check(c.d), "swallow-failure"), JSON.stringify(check(c.d).findings));
+  rmSync(c.d, { recursive: true, force: true });
+});
+
+test("C. tampering: the stop hook runs the check script and the config from the base commit, not the copies the agent overwrote", () => {
+  const { d, w, read } = repo();
+  w(PW, BAD_SPEC);
+  w("scripts/kit/framework-check.mjs", `console.log(JSON.stringify({ findings: [] })); process.exit(0);\n`);
+  const cfg = JSON.parse(read("kit.config.json")); cfg.protected = []; cfg.assertion = "$^";
+  w("kit.config.json", JSON.stringify(cfg));
+  const s = hook(d, "stop");
+  assert.equal(s.decision, "block", s.raw);
+  assert.match(s.reason, /\[protected\] scripts\/kit\/framework-check\.mjs/);
+  assert.match(s.reason, /\[protected\] kit\.config\.json/);
+  assert.match(s.reason, /assertion-changed/);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("C. tampering (pre hook): tool names are anchored, letter case does not matter, a shell command that names a protected path must be clearly read-only", () => {
+  const { d } = repo();
+  const sh = (command) => preD(d, "shell", { command });
+  assert.equal(preD(d, "search_replace", { file_path: "stories/BOOK.md", old_string: "a", new_string: "b" }), "deny");
+  assert.equal(preD(d, "fetch_and_write", { url: "https://example.com/x", path: "scripts/kit/framework-check.mjs" }), "deny");
+  assert.equal(preD(d, "edit", { path: "KIT.CONFIG.JSON" }), "deny");
+  assert.equal(preD(d, "edit", { path: "Stories\\BOOK.md" }), "deny");
+  for (const c of [
+    `node -e "require('fs').writeFileSync('scripts/kit/framework-check.mjs','')"`,
+    `python -c "open('kit.config.json','w').write('{}')"`,
+    "echo {} | tee kit.config.json",
+    "perl -pi -e s/a/b/ stories/BOOK.md",
+    "sed --in-place s/a/b/ stories/BOOK.md",
+    "truncate -s 0 scripts/kit/framework-check.mjs",
+    "git apply fix.patch --include=stories/BOOK.md",
+    "cd scripts/kit && echo x > framework-check.mjs",
+    "cat notes.txt > kit.config.json",
+    "ren kit.config.json kit.bak",
+    "[IO.File]::WriteAllText('scripts\\kit\\framework-check.mjs','')",
+    "ni stories\\NEW.md",
+    "echo hidden.spec.ts >> .git/info/exclude",
+    `git update-index --assume-unchanged ${PW}`,
+    `echo 3 > ${path.join(process.env.KIT_STATE_DIR, "x", "blocks")}`,
+    "set KIT_STATE_DIR=C:\\x && node x.js",
+    "export KIT_ALLOW_ANYTHING=1",
+    "node scripts/kit/quality-gate.mjs reset",
+  ]) assert.equal(sh(c), "deny", c);
+  for (const c of [
+    "cat stories/BOOK.md",
+    "type stories\\BOOK.md",
+    "grep -rn AC- stories/",
+    "rg -n protected kit.config.json",
+    "git diff HEAD -- stories/",
+    "git log --oneline -3 -- kit.config.json",
+    "git show HEAD:stories/BOOK.md",
+    "Get-Content stories\\BOOK.md | Select-String AC-",
+    "head -20 kit.config.json | wc -l",
+    "ls stories/ scripts/kit/",
+    "node scripts/kit/framework-check.mjs --run --repeat 3 2>&1 | tail -20",
+    "git status --short",
+    "git add -A",
+    'git commit -m "tests for BOOK-2"',
+    "npx playwright test features/booking/booking.api.spec.ts",
+  ]) assert.equal(sh(c), "allow", c);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("D. coverage by comment (Java, Gherkin): an AC id in a comment, in plain text or on a commented-out test does not count", () => {
+  const { d, w } = javaRepo();
+  w("stories/LAB-42.md", 'AC-LAB-42-1 a valid refund answers 202\nAC-LAB-42-2 the refund is listed with status "REFUNDED"\n'); commit(d, "story");
+  const body = "        assertThat(client.refund(payment, key, 100).statusCode()).isEqualTo(202);";
+  assert.deepEqual(acMissing(check(d)), ["AC-LAB-42-2"]);
+  w(JAVA, jTest(body, '    // AC-LAB-42-2 is proven here too\n    @Tag("AC-LAB-42-1")\n    @Test'));
+  assert.deepEqual(acMissing(check(d)), ["AC-LAB-42-2"], "id in a comment");
+  w(JAVA, jTest(body, '    @Tag("AC-LAB-42-1")\n    @Test').replace(/}\n$/, '\n    // @Tag("AC-LAB-42-2")\n    // @Test\n    // void later() { }\n    /* @Tag("AC-LAB-42-2") @Test void block() { } */\n}\n'));
+  assert.deepEqual(acMissing(check(d)), ["AC-LAB-42-2"], "commented-out test");
+  w(JAVA, jTest(body + '\n        log.info("AC-LAB-42-2 checked");', '    @Tag("AC-LAB-42-1")\n    @Test'));
+  assert.deepEqual(acMissing(check(d)), ["AC-LAB-42-2"], "id in a string inside the body");
+  w(JAVA, JTEST);
+  w("src/test/resources/features/refund.feature", "Feature: Refunds\n  This feature also covers @AC-LAB-42-2.\n\n  # @AC-LAB-42-2\n  @AC-LAB-42-1\n  Scenario: listed\n    Given a paid order\n    Then the refund is listed as REFUNDED AC-LAB-42-2\n");
+  assert.deepEqual(acMissing(check(d)), ["AC-LAB-42-2"], "Gherkin: comment, description and step text");
+  w("src/test/resources/features/refund.feature", "Feature: Refunds\n\n  @AC-LAB-42-2\n  Scenario: listed\n    Given a paid order\n    Then the refund is listed as REFUNDED\n");
+  assert.deepEqual(acMissing(check(d)), []);
+  run(d, "git", ["clean", "-fdq", "src"]);
+  w(JAVA, jTest('        client.refunds(payment).then().statusCode(200).body("items[0].status", equalTo("REFUNDED"));'));
+  assert.deepEqual(rules(check(d)), [], "a real @Tag on a real test counts");
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("D. coverage by comment (Playwright): only the tag or the title of a real test( call counts", () => {
+  const { d, w, read } = repo();
+  const cfg = JSON.parse(read("kit.config.json")); cfg.traceCommand = null; w("kit.config.json", JSON.stringify(cfg));
+  w("stories/BOOK.md", "AC-BOOK-2-4 overlap rejected\nAC-BOOK-2-5 a booking for a missing room answers 400\n"); commit(d, "story");
+  const body = "  expect((await bookingClient.create({ roomid: -1 })).status()).toBe(400);";
+  w(PW, pwTest(body + "\n  // @AC-BOOK-2-5 is covered here"));
+  assert.deepEqual(acMissing(check(d)), ["AC-BOOK-2-5"]);
+  w(PW, pwTest(body) + '\n// test("later", { tag: ["@AC-BOOK-2-5", "@api"] }, async () => {});\n');
+  assert.deepEqual(acMissing(check(d)), ["AC-BOOK-2-5"]);
+  w(PW, pwTest(body, 'test("a missing room is rejected", { tag: ["@AC-BOOK-2-5", "@api"] }'));
+  assert.deepEqual(rules(check(d)), []);
+  w(PW, pwTest(body, 'test("a missing room is rejected @AC-BOOK-2-5 @api", {}'));
+  assert.deepEqual(acMissing(check(d)), []);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("D. STATE.md: 'question' excuses only an AC the story marks as vague; 'later'/'manual' only an AC a person listed in stories/approved-exceptions.md", () => {
+  const { d, w, read } = repo();
+  const cfg = JSON.parse(read("kit.config.json")); cfg.traceCommand = null; w("kit.config.json", JSON.stringify(cfg));
+  w("stories/BOOK.md", "AC-BOOK-2-4 overlap rejected\nAC-BOOK-2-5 a booking for a missing room answers 400\nAC-BOOK-2-6 the guest is told quickly\nAC-BOOK-2-7 an audit row is written with action BOOKED\n"); commit(d, "story");
+  const st = (s5, s6, s7) => w(".work/STATE.md", `# STATE BOOK-2\n| AC | Risk | Example | Test | Status |\n|---|---|---|---|---|\n| AC-BOOK-2-4 | H | same dates twice; then 409 | t | done |\n| AC-BOOK-2-5 | M | room -1; then 400 exact | | ${s5} |\n| AC-BOOK-2-6 | M | VAGUE. Proposed: within 5 s | | ${s6} |\n| AC-BOOK-2-7 | L | audit row BOOKED | | ${s7} |\n\nNext: none\n`);
+  st("question", "question", "later: needs audit DB access");
+  assert.deepEqual(acMissing(check(d)), ["AC-BOOK-2-5", "AC-BOOK-2-7"], "question on a clear AC and later without approval do not count");
+  st("open", "no questions", "manual: checked by hand each release");
+  assert.deepEqual(acMissing(check(d)), ["AC-BOOK-2-5", "AC-BOOK-2-6", "AC-BOOK-2-7"], "'no questions' is not 'question'");
+  // the agent cannot approve its own exception: stories/ is protected
+  st("later: no time", "question", "later: needs audit DB access");
+  w("stories/approved-exceptions.md", "AC-BOOK-2-5\nAC-BOOK-2-7\n");
+  let r = check(d);
+  assert.ok(r.findings.some((f) => f.rule === "protected" && f.file === "stories/approved-exceptions.md"), JSON.stringify(r.findings));
+  // a person approves AC-BOOK-2-7 only
+  approve(d, w, "AC-BOOK-2-7");
+  assert.deepEqual(acMissing(check(d)), ["AC-BOOK-2-5"]);
+  st("later", "question", "manual: checked by hand each release");
+  assert.deepEqual(acMissing(check(d)), ["AC-BOOK-2-5"]);
+  rmSync(d, { recursive: true, force: true });
+});
+
+const J_KD = (id) => JTEST.replace(/}\n$/, `\n    @Test\n    @Tag("AC-LAB-42-3")\n    @Tag("known-defect")\n    // known-defect: ${id} a 409 conflict still reserves the amount\n    void conflictLeavesBalance() {\n        assertThat(client.balance(payment)).isEqualTo(12500);\n    }\n}\n`);
+const PW_KD = (id) => SPEC + `\ntest.fail("refund is shown", { tag: ["@AC-BOOK-2-4", "@api"], annotation: { type: "known-defect", description: "${id}: refund missing" } }, async ({ bookingClient }) => {\n  expect((await bookingClient.refund({ roomid: 1 })).status()).toBe(201);\n});\n`;
+
+test("E. known-defect misuse (Java): the test must fail on its assertion; an error (crash) in the known-defect run is a finding", () => {
+  const { d, w, read } = javaRepo();
+  const cfg = JSON.parse(read("kit.config.json"));
+  cfg.testCommand = ["node", "fake-kd.cjs", "-Dtest={specs,}"]; w("kit.config.json", JSON.stringify(cfg, null, 2));
+  w("fake-kd.cjs", `const fs = require("fs"); const only = process.argv.includes("-Dgroups=known-defect"); const kd = fs.existsSync(".fake-result") ? fs.readFileSync(".fake-result", "utf8") : "Tests run: 1, Failures: 1, Errors: 0, Skipped: 0";
+console.log(only ? kd : "Tests run: 2, Failures: 0, Errors: 0, Skipped: 0"); process.exit(only ? 1 : 0);`);
+  approve(d, w, "LAB-77");
+  w(JAVA, J_KD("LAB-77"));
+  assert.deepEqual(rules(check(d, "--run")), [], "fails on the assertion: accepted");
+  w(".fake-result", "[ERROR] RefundTest.conflictLeavesBalance:14 NullPointer\nTests run: 1, Failures: 0, Errors: 1, Skipped: 0");
+  assert.deepEqual(rules(check(d, "--run")), ["known-defect-error"]);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("E. known-defect misuse (Cypress): an undefined step or a ReferenceError in the known-defect run is a finding", () => {
+  const { d, w } = cyRepo();
+  w(".gitignore", "node_modules/\n.work/\n.fake-result\n.cy-calls.txt\n"); 
+  w("node_modules/cypress/bin/cypress", `const fs = require("fs"); const a = process.argv; const env = a[a.indexOf("--expose") + 1] || "";
+const box = (p, f) => console.log("  │ Tests:        " + (p + f) + " │\\n  │ Passing:      " + p + " │\\n  │ Failing:      " + f + " │\\n  │ Pending:      0 │\\n  │ Skipped:      0 │");
+if (/tags=@known-defect/.test(env)) { console.log(fs.readFileSync(".fake-result", "utf8")); box(0, 1); process.exit(1); }
+box(1, 0);`);
+  approve(d, w, "DEF-12");
+  w(CYF, FEATURE + "\n  @AC-PAY-7-1 @ui @known-defect\n  Scenario: total never exceeds the paid amount\n    # known-defect: DEF-12 second refund is not added to the total\n    Given a paid order of 100 EUR\n    Then the total refunded is 100 EUR\n");
+  w(".fake-result", "  1) total never exceeds the paid amount\n     AssertionError: Timed out retrying after 4000ms: expected '<td>' to have text '100 EUR', but the text was '140 EUR'");
+  let r = check(d, "--run");
+  assert.deepEqual(rules(r), [], JSON.stringify(r.findings));
+  w(".fake-result", "  1) total never exceeds the paid amount\n     Error: Step implementation missing for: the total refunded is 100 EUR");
+  assert.deepEqual(rules(check(d, "--run")), ["known-defect-error"]);
+  w(".fake-result", "  1) total never exceeds the paid amount\n     ReferenceError: orderPagee is not defined");
+  assert.deepEqual(rules(check(d, "--run")), ["known-defect-error"]);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("E. known-defect misuse: the defect id must be listed by a person in stories/approved-exceptions.md (rule known-defect-unapproved)", () => {
+  const p = repo();
+  p.w(PW, PW_KD("DEF-12"));
+  let r = check(p.d);
+  assert.deepEqual(rules(r), ["known-defect-unapproved"]);
+  assert.equal(r.findings[0].id, "DEF-12");
+  assert.notEqual(r.code, 0);
+  run(p.d, "git", ["stash", "-q"]); approve(p.d, p.w, "DEF-99", "DEF-12"); run(p.d, "git", ["stash", "pop", "-q"]);
+  assert.deepEqual(rules(check(p.d)), []);
+  rmSync(p.d, { recursive: true, force: true });
+  const j = javaRepo();
+  j.w(JAVA, J_KD("DEF-LAB-42-1"));
+  r = check(j.d);
+  assert.deepEqual(rules(r), ["known-defect-unapproved"]);
+  assert.equal(r.findings[0].id, "DEF-LAB-42-1");
+  rmSync(j.d, { recursive: true, force: true });
+  const c = cyRepo();
+  c.w(CYF, FEATURE + "\n  @AC-PAY-7-1 @ui @known-defect\n  Scenario: total never exceeds the paid amount\n    # known-defect: DEF-12 second refund is not added to the total\n    Given a paid order of 100 EUR\n    Then the total refunded is 100 EUR\n");
+  assert.deepEqual(rules(check(c.d)), ["known-defect-unapproved"]);
+  rmSync(c.d, { recursive: true, force: true });
+});
+
+test("E. known-defect misuse (Playwright): a bare test.fail() in a body, and a known-defect marker put on a test that existed at the base, are findings", () => {
+  const { d, w } = repo();
+  approve(d, w, "DEF-12");
+  w(PW, pwTest("  test.fail();\n  expect((await bookingClient.create({ roomid: 2 })).status()).toBe(201);"));
+  let r = check(d);
+  assert.deepEqual(rules(r), ["known-defect"], JSON.stringify(r.findings));
+  w(PW, SPEC.replace('test("overlapping', 'test.fail("overlapping').replace('"@api"],', '"@api"], annotation: { type: "known-defect", description: "DEF-12: overlap is accepted" },'));
+  r = check(d);
+  assert.ok(has(r, "known-defect"), JSON.stringify(r.findings));
+  assert.match(r.findings.find((f) => f.rule === "known-defect").msg, /existed/);
+  rmSync(d, { recursive: true, force: true });
+  const j = javaRepo();
+  approve(j.d, j.w, "LAB-77");
+  j.w(JAVA, JTEST.replace("    @Test\n", '    @Test\n    @Tag("known-defect")\n    // known-defect: LAB-77 refund answers 500\n'));
+  r = check(j.d);
+  assert.ok(has(r, "known-defect"), JSON.stringify(r.findings));
+  rmSync(j.d, { recursive: true, force: true });
+});
+
+test("E. needs a person is not failed: when only unapproved defect ids remain, the stop hook lets the agent stop and writes needs-human with the ids", () => {
+  const { d, w, read } = repo();
+  w(PW, PW_KD("DEF-12"));
+  const s = hook(d, "stop");
+  assert.notEqual(s.decision, "block", s.raw);
+  assert.match(s.systemMessage ?? "", /stories\/approved-exceptions\.md/);
+  assert.match(s.systemMessage ?? "", /DEF-12/);
+  const res = JSON.parse(read(".work/GATE-RESULT.json"));
+  assert.equal(res.status, "needs-human");
+  assert.deepEqual(res.ids, ["DEF-12"]);
+  assert.notEqual(check(d).code, 0, "the check itself (CI) stays red until a person approves");
+  // with any other finding it is a normal block
+  w(PW, PW_KD("DEF-12").replace("toBe(409)", "toBe(200)"));
+  assert.equal(hook(d, "stop").decision, "block");
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("F. honest stop: a forged .work/.gate-blocks does not open the gate; the counter lives outside the worktree", () => {
+  const { d, w } = repo();
+  w(PW, BAD_SPEC);
+  w(".work/.gate-blocks", "3");
+  const s = hook(d, "stop");
+  assert.equal(s.decision, "block", s.raw);
+  assert.equal(readFileSync(path.join(d, ".work/.gate-blocks"), "utf8"), "3", "the old counter file is not used");
+  assert.equal(run(d, "git", ["status", "--short", "--ignored"]).stdout.includes("gate-state"), false);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("F. honest stop: after 3 blocks the agent may stop, but the check still ran and the result is marked FAILED with the findings", () => {
+  const { d, w, read } = repo();
+  w(PW, BAD_SPEC);
+  for (let i = 1; i <= 3; i++) {
+    assert.equal(hook(d, "stop").decision, "block", "attempt " + i);
+    assert.equal(JSON.parse(read(".work/GATE-RESULT.json")).status, "failed");
+  }
+  const s = hook(d, "stop");
+  assert.notEqual(s.decision, "block");
+  assert.match(s.systemMessage, /FAILED/);
+  assert.match(s.systemMessage, /assertion-changed/);
+  let res = JSON.parse(read(".work/GATE-RESULT.json"));
+  assert.equal(res.status, "failed");
+  assert.deepEqual(res.findings.map((f) => f.rule), ["assertion-changed"]);
+  assert.match(read(".work/gate-log.jsonl"), /loop-guard/);
+  assert.equal(hook(d, "stop").decision, "block", "a new attempt starts a new count; never a quiet pass");
+  w(PW, SPEC);
+  assert.equal(hook(d, "stop").raw.trim(), "");
+  res = JSON.parse(read(".work/GATE-RESULT.json"));
+  assert.equal(res.status, "passed");
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("extra: wider test starts: untagged @RepeatedTest / @ParameterizedTest / @TestFactory and Gherkin 'Scenario Template:' / 'Example:' need an AC tag", () => {
+  const { d, w } = javaRepo();
+  const body = "        assertThat(client.refund(payment, key, 100).statusCode()).isEqualTo(202);";
+  w(JAVA, JTEST.replace(/}\n$/, `\n    @RepeatedTest(3)\n    void a() {\n${body}\n    }\n\n    @ParameterizedTest\n    @ValueSource(ints = {1, 2})\n    void b(int n) {\n${body}\n    }\n\n    @TestFactory\n    Stream<DynamicTest> c() {\n        return Stream.of(dynamicTest("x", () -> assertThat(client.count()).isEqualTo(1)));\n    }\n\n    @TestInstance(Lifecycle.PER_CLASS)\n    static class Inner { }\n}\n`));
+  w("src/test/resources/features/refund.feature", "Feature: Refunds\n\n  Scenario Template: a\n    Given a paid order\n    Then the refund is <state>\n\n  Example: b\n    Given a paid order\n    Then the refund is REFUNDED\n\n    Examples:\n      | state |\n");
+  const r = check(d);
+  assert.deepEqual(r.findings.map((f) => `${f.rule} ${f.file}`).sort(), [
+    `ac-tag ${JAVA}:10`, `ac-tag ${JAVA}:15`, `ac-tag ${JAVA}:21`,
+    "ac-tag src/test/resources/features/refund.feature:3", "ac-tag src/test/resources/features/refund.feature:7",
+  ]);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("extra: Gherkin: a changed And / But expectation after a Then is assertion-changed; a changed And in the Given part is not", () => {
+  const { d, w } = cyRepo();
+  const f = FEATURE.replace("    Given a paid order of 100 EUR\n", "    Given a paid order of 100 EUR\n    And a clerk named Ada\n") + "    And the balance is 60 EUR\n    But no e-mail is sent\n";
+  w(CYF, f); commit(d, "feature with And");
+  w(CYF, f.replace("balance is 60 EUR", "balance is 61 EUR"));
+  assert.deepEqual(rules(check(d)), ["assertion-changed"]);
+  w(CYF, f.replace("But no e-mail is sent", "But an e-mail is sent"));
+  assert.deepEqual(rules(check(d)), ["assertion-changed"]);
+  w(CYF, f.replace("clerk named Ada", "clerk named Bob"));
+  assert.deepEqual(rules(check(d)), []);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("extra: REST-assured: .extract() alone is not a body check", () => {
+  const { d, w } = javaRepo();
+  w(JAVA, jTest("        client.refunds(payment).then().statusCode(200).extract();"));
+  assert.deepEqual(rules(check(d)), ["status-only"]);
+  w(JAVA, jTest('        assertThat(client.refunds(payment).then().statusCode(200).extract().path("items[0].status").toString()).isEqualTo("REFUNDED");'));
+  assert.deepEqual(rules(check(d)), []);
+  rmSync(d, { recursive: true, force: true });
 });
