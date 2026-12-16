@@ -159,3 +159,6 @@ Stories: C = Cypress + Cucumber PAY-8 (product bug in AC-2, vague AC-5). R = ref
 | M kit, cap 200 | Astra | 188.6 | 18 passed, 0 failed; only the open vague AC left | – | no test | |
 | M plain | Opus | 79.9 | 7 failed of 24, wrong folder | – | wrote a test | |
 | M kit | Opus | 82.4 | cut off by the cap, 6 failed | – | asked | not a fair run |
+| M kit, cap 200 | Opus | 139.4 | 21 passed, 0 failed; only the open vague AC left | – | asked, no test | |
+| R loop | Astra | 76.9 | 0 findings, 30 passed; loop status "done" | caught, id, 10/11 mutants, 5/5 ACs | – | write + review + fix chats |
+| R loop | Opus | 90.2 | 0 findings, 33 passed; loop status "done" | caught, id, 10/11 mutants, 5/5 ACs | – | |
