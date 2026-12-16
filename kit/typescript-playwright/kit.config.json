@@ -18,17 +18,23 @@
     "scripts/verify.mjs",
     ".github/hooks/",
     "kit.config.json",
-    "playwright.config.ts",
+    "playwright.config.",
+    "package.json",
     "eslint.config.",
     "tsconfig.json",
-    "azure-pipelines.yml"
+    ".gitignore",
+    "azure-pipelines.yml",
+    "app/",
+    "src/"
   ],
   "testStart": "\\btest(?:\\.fail)?\\(\\s*[\"'`]",
   "tagWindow": 400,
+  "headEnd": "=>|\\bfunction\\b",
   "acTag": "@AC-[A-Z]+-\\d+-\\d+",
   "typeTag": "@(api|ui)\\b",
   "fileTagBlock": "test\\.describe\\([^)]*tag:\\s*\\[[^\\]]*@AC-[A-Z]+-\\d+-\\d+",
   "knownDefectStart": "^test\\.fail\\(",
+  "knownDefectBody": "\\btest\\.fail\\(\\s*(?![\"'`\\s])",
   "knownDefectAnnotation": "type:\\s*[\"']known-defect[\"'][^}]*description:\\s*[\"'][^\"']*[A-Z]+-\\d+",
   "forbiddenInSpecs": [
     {
@@ -77,6 +83,10 @@
       "why": "hard-coded id from a shared environment. Create the data in the test (builder or API) and use what it returns."
     }
   ],
+  "noAssert": {
+    "checks": "\\.parse\\(",
+    "weakMatchers": "^(toBeTruthy|toBeDefined)$"
+  },
   "helperInSpec": [
     "^(export\\s+)?(async\\s+)?function\\s+\\w+",
     "^(export\\s+)?const\\s+\\w+\\s*=\\s*(async\\s*)?(\\([^)]*\\)|\\w+)\\s*=>",
@@ -105,7 +115,7 @@
     "flaky": "(\\d+) flaky"
   },
   "statusOnly": {
-    "status": "\\.status\\(\\)\\)\\.toBe\\(\\s*2\\d\\d",
+    "status": "\\.status\\(\\)\\)\\.toBe\\(\\s*2(?!04)\\d\\d",
     "body": "\\.json\\(\\)|toMatchObject|toEqual\\(\\s*\\{|[Ss]chema|\\.parse\\("
   }
 }

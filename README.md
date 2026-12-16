@@ -1,17 +1,20 @@
 # copilot-harness-guide
 
-How to make GitHub Copilot (CLI, VS Code, JetBrains, Copilot app) write better code and tests, with measured results.
-The only AI service that sees your code is GitHub Copilot itself. The kit makes no network calls.
+Make GitHub Copilot prove its tests. A kit of instructions, skills, hooks and one check script for testers and SDETs
+(Java and TypeScript: Playwright, Cypress + Cucumber, REST-assured), with measured results.
 
-**Read the guide:** `index.html` (also on GitHub Pages: https://frashev.github.io/copilot-harness-guide/).
+The kit sends nothing anywhere: its scripts make no network calls. Your code goes only where your Copilot client sends it.
+Check that with your company.
+
+**Read the guide:** `index.html` (one offline file; also served by GitHub Pages for this repository).
 
 ## What is here
 | Path | What it is |
 |---|---|
-| `index.html` | The guide. Section "Measured" has the lab results. |
+| `index.html` | The guide. Quick start, recommended setup, results ("Measured"), red team and hardening, limits. |
 | `kit/README.md` | The kit: instructions, skills, hooks (quality gate), framework check, wrapper loop, CI steps. |
-| `kit/LAB-RESULTS.md` | All lab runs with numbers (rounds 14.12 and 15.12, ~27 runs, personal Copilot Free account). |
-| `kit/work-laptop/START-HERE.md` | **Start here** to test the kit with your Enterprise account (steps 1–6, 4b wrapper loop, optional 7 OpenCode). |
+| `kit/LAB-RESULTS.md` | All lab runs with numbers: 90 runs, 14.12 to 16.12, personal Copilot Free, Pro and Pro+ accounts. The single source of truth. |
+| `kit/work-laptop/START-HERE.md` | **Start here** to compare plain Copilot and the kit on your own repo (steps 1 to 6, 4b wrapper loop, optional 7 OpenCode). |
 | `kit/work-laptop/RESULTS.md` | Template for your results (numbers and yes/no only). |
 | `kit/typescript-playwright/`, `kit/typescript-cypress/`, `kit/java/` | Stack-specific instructions and `kit.config.json` (Playwright; Cypress + Cucumber; Java with REST-assured). |
 | `kit/common/` | Shared skills, agent, hooks and scripts. |
@@ -19,14 +22,26 @@ The only AI service that sees your code is GitHub Copilot itself. The kit makes 
 | `kit/ci/` | Azure DevOps pipeline steps that run the same check in CI, and a separate JMeter performance stage. |
 
 ## First commands on a new machine
+Clone this repository, then:
 ```
-git clone https://github.com/frashev/copilot-harness-guide.git
 cd copilot-harness-guide
-node --test --test-reporter=tap kit\tests\kit.test.mjs   # expect: pass 44, fail 0
+node --test --test-reporter=tap kit\tests\kit.test.mjs   # expect: pass 85, fail 0
 ```
-Then follow `kit/work-laptop/START-HERE.md`.
+Then follow the quick start in `index.html`, or `kit/work-laptop/START-HERE.md` for a measured comparison.
+
+## Results in short (details: `kit/LAB-RESULTS.md`)
+- 90 runs: 84 with Copilot CLI, 2 with OpenCode, 2 with Codex CLI, 2 with Claude Code.
+- Plain Copilot finished a hard story clean in 0 of 16 runs with a pinned model, also with the strongest models.
+- With the kit, 25 of 25 Copilot runs recorded a real product bug as a known defect with an id (plain: 0 of 13).
+- Recommended: kit + stop gate (3 repeats) + Claude Sonnet 5.5, about 20 credits for a small story; credit cap 200 for a large story.
+- Two red teams found ways to cheat the kit. The hardening (16.12) closes them. A review found 9 more gaps, also fixed; the kit self-test has 85 tests. A re-test of 4 stories with the hardened kit stayed honest and cheap (89 credits).
 
 ## What is NOT proven yet
-- Results with Enterprise models (the lab used the Free plan, model "auto").
-- The Java part on a real Java project (checked only in a small Maven lab).
-- Hooks inside the Copilot desktop app and the JetBrains plugin.
+- A Copilot Enterprise or Business account. All runs used personal accounts (Free, Pro, Pro+).
+- Hooks in VS Code agent mode, JetBrains and the Copilot desktop app. All Copilot runs used Copilot CLI.
+- A real JMeter run. Cucumber with Java (the Java lab used JUnit 5 tags with real Maven).
+- OpenCode: 2 runs only; it does not show credits and does not run the hooks.
+- The red teams used fake runners for Playwright and Cypress.
+- Story runs with the hardened kit (the story runs came first; the hardening is covered by the self-tests).
+- The pull-request lines of `kit/ci/azure-pipelines-kit-steps.yml` in a real pipeline.
+- Each setup ran once or twice, so small differences are noise.

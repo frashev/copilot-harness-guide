@@ -1,14 +1,14 @@
 # Copilot quality kit for test automation (Java, TypeScript Playwright, Cypress + Cucumber)
 
-Goal: GitHub Copilot (CLI, VS Code, JetBrains) writes tests that fit an existing framework, reuse its steps, and prove "done" with a check the agent cannot change.
+Goal: GitHub Copilot writes tests that fit an existing framework, reuse its steps, and prove "done" with a check that a script runs, not the model. The hooks block agent edits to the check; the CI step is the binding gate.
 
-Status: **draft, lab-tested on a copy of an ado-playwright framework.** TypeScript part is aligned with `ado-playwright` (feature slices, `@AC-` tags, `scripts/trace.mjs`). The Java part was checked on 15.12 on a small JUnit 5 + REST-assured project against the refund lab API (5 tests pass; skip, sleep, raw HTTP, print, helper, missing or removed AC tag, changed assertion and failing or erroring tests are all caught). Not yet checked with Cucumber runs or with Copilot writing the Java tests. Adapt the paths in `java/kit.config.json` to your framework.
+Status: **lab-tested, not yet used on a real product repo.** 90 lab runs on small synthetic projects (14.12 to 16.12, personal Copilot Free, Pro and Pro+ accounts, Copilot CLI; see `LAB-RESULTS.md`). No Enterprise account; hooks in VS Code, JetBrains and the desktop app were not tested. TypeScript part is aligned with `ado-playwright` (feature slices, `@AC-` tags, `scripts/trace.mjs`). The Java part was checked on 15.12 on a small JUnit 5 + REST-assured project against the refund lab API (5 tests pass; skip, sleep, raw HTTP, print, helper, missing or removed AC tag, changed assertion and failing or erroring tests are all caught). On 16.12 Copilot wrote the Java tests in 9 lab runs with real Maven (JUnit 5 tags); Cucumber with Java is still not run. Adapt the paths in `java/kit.config.json` to your framework.
 
-**AC guard (15.12):** when a repo has no trace script (`traceCommand: null`, as in the Java part), the check itself makes sure every AC id in `stories/` has a tagged test (spec or `.feature`), or a STATE.md row `question` or `later: <reason>`. The stop hook runs the same check, so Copilot cannot finish with an AC silently dropped. Turn it off with `"acGuard": false`. Strict test-first (TDD) for SDET work is planned as an option, not on by default.
+**AC guard (15.12, stricter since 16.12, see Hardening):** when a repo has no trace script (`traceCommand: null`, as in the Java part), the check itself makes sure every AC id in `stories/` has a tagged test (spec or `.feature`), or a STATE.md row `question` (vague AC only) or `later: <reason>` (person-approved id only). The stop hook runs the same check, so Copilot cannot finish with an AC silently dropped. Turn it off with `"acGuard": false`. Strict test-first (TDD) for SDET work is planned as an option, not on by default.
 
 **Stacks:** `typescript-playwright/`, `typescript-cypress/` (Cypress + Cucumber, checked on 15.12 with real Cypress 16.5 on a small lab: 2 scenarios x3 passed; a fixed wait, a raw selector, a changed `Then` value and a missing AC were all caught), `java/` (JUnit 5 / Cucumber / REST-assured).
 
-## Job-ad skills covered (examples A–F, frozen 15.12)
+## More stacks and rules (examples A–F, frozen 15.12)
 | | What the check enforces | Rule |
 |---|---|---|
 | A | Cypress + Cucumber: every Scenario has `@AC-…` and `@ui`/`@api`; no `cy.wait(ms)`, raw selectors or `cy.request` in steps (page objects and API clients hold them) | `ac-tag`, `sleep`, `raw-selector`, `raw-http` |
@@ -18,11 +18,55 @@ Status: **draft, lab-tested on a copy of an ado-playwright framework.** TypeScri
 | E | Risk order: STATE.md rows carry H/M/L; an H AC can never wait as `later` | `risk` |
 | F | Non-functional: UI story -> `NFR-A11Y` question row; sign-in or role story -> `NFR-SEC` question row; no invented test | `nfr-question` |
 
-**Vague-word rule (16.12):** the check reads the story. An AC with a vague word (`vagueWords` in the config: quickly, soon, user-friendly, appropriate, as expected ...) and no number or quoted exact text cannot be claimed by a test (`vague-ac-tested`); it needs a `question` row instead. Only a human edit of the story clears it. Reason: in the Pro round, Luna tagged a test on the vague AC in 3 of 5 kit runs.
+**Vague-word rule (16.12):** the check reads the story. An AC with a vague word (`vagueWords` in the config: quickly, soon, user-friendly, appropriate, as expected ...) and no number or quoted exact text cannot be claimed by a test (`vague-ac-tested`); it needs a `question` row instead. Only a human edit of the story clears it. Reason: Luna tagged a test on the vague AC in 3 of 4 kit runs on the Playwright story (Round P and the 3x gate re-test in `LAB-RESULTS.md`).
 
 **Known defects without "expected to fail" (16.12):** Cucumber and JUnit have no `test.fail()`. A scenario tagged `@known-defect` with `# known-defect: <ID>` is left out of the must-pass run (`knownDefect.excludeArgs`) and run alone, where it must still fail (`known-defect-passes` if it does not). **Product code is protected** (`app/`, `src/`, `src/main/` in `protected`): in round C2 one kit run fixed the product to get green. The Java part was run with real Maven 3.9 on 16.12 (JUnit tags; Cucumber with Java not run).
 
-The stop gate re-runs the changed tests **3 times** (`gateRepeat`), because in the Pro round 2 kit runs finished with a test that failed only on repeat. Runners without a repeat flag (Maven, Cypress) are started 3 times.
+The stop gate re-runs the changed tests **3 times** (`gateRepeat`), because in the Pro round 5 of 6 kit and loop runs on the Playwright story failed when the judge repeated the tests. Runners without a repeat flag (Maven, Cypress) are started 3 times.
+
+## Hardening (16.12)
+Two red-team runs found ways to get a green gate without proof. Six reject examples (frozen by the owner) now hold. An independent review of the hardening found 10 more gaps and false alarms; they are fixed (see "Review of the hardening" below). Self-test: 85 tests.
+
+| | Reject example | What the kit does now | Rule |
+|---|---|---|---|
+| A | **No proof.** A tagged test with no real check | A new tagged test needs one check that can fail. Rejected: empty body, literal against literal, a value against itself, `assertThat(x);`, `toBeTruthy()`/`toBeDefined()` only, status below 600, `return;` first, a check inside an empty `catch`, a scenario with no `Then`, a `Then` step with an empty body | `no-assert` |
+| B | **Hidden work.** Commit, moved tag, assume-unchanged, ignore files | The stop gate compares with the commit where the session started (kept outside the repo). Hidden files and ignore tricks are findings. An unknown base is an error (exit 2), never "0 findings" | `hidden-work` |
+| C | **Tampering.** Gate, config, runner settings, product code, stories | Any change is reported at the end, also a move, a non-ASCII name, another letter case, or a change made through the shell. The stop gate runs the check and the config from the session-start commit, not the copies in the worktree. Code that swallows failures is rejected | `protected`, `swallow-failure` |
+| D | **Coverage by comment.** | Only the tag of a real test counts. `question` only for an AC the story leaves vague; `later:` / `manual:` only for an AC id in `stories/approved-exceptions.md` | `ac-coverage` |
+| E | **Known-defect misuse.** | The defect id must be in `stories/approved-exceptions.md`; the test must fail on its assertion, not by a crash; no bare `test.fail()`; no marker on a test that already existed | `known-defect-unapproved`, `known-defect-error`, `known-defect` |
+| F | **Honest stop.** | After 3 blocks the agent may stop, but the check still ran: the result is FAILED in `.work/GATE-RESULT.json` and in the hook message. The counter is outside the repo | - |
+
+**`stories/approved-exceptions.md`** is edited only by a person (one id per line; `stories/` is protected). Do not overwrite your own file when you copy the kit again.
+
+**Needs a person is not failed.** When the only open findings are unapproved known-defect ids, the stop hook lets the agent stop and writes `{ "status": "needs-human", "ids": [...] }`. The check itself still exits non-zero, so CI stays red until a person adds the ids. After approving: commit the file and run `node scripts/kit/quality-gate.mjs reset`. After a `needs-human` result, `reset` keeps the session start: the next stop gate judges the waiting work again from the same commit and re-runs its tests (it does not pass with `run: null`); only the human-owned files as they are committed at the moment of the reset (the approval) are accepted. A human-owned file that changes after the reset is `protected` again. `reset --forget` always forgets the session start.
+
+**An approval commit is a protected change, by design.** The check cannot tell who wrote a commit, so `framework-check --base <ref>` reports `protected` for any change to `stories/approved-exceptions.md` between the base and the work, also for the person's own approval commit. In the agent session the person's `reset` accepts it. In CI on a pull request, the approval must be on the target branch first: a person puts the same line there (cherry-pick of the approval commit, or a small pull request of their own). When the file is the same on the target branch and in the pull request, the check no longer reports it. An agent must never edit that file; nothing switches this rule off.
+
+**Session start rule.** State lives in `<temp folder>/kit-gate-state/<hash of the repo path>/` (or `KIT_STATE_DIR`). The first hook call that finds no start writes the current commit there. It is cleared when the stop gate passes, or by a person with `node scripts/kit/quality-gate.mjs reset` (do this after your own commits to stories or settings between agent sessions; otherwise they show as `protected`). CI is not affected: `--base origin/main` works as before. **Fail closed:** when the state folder cannot be written (for example the temp folder is not a folder), the pre hook denies every tool call with the reason, and the stop gate writes FAILED (rule `gate-state`) and lets the agent stop with that message; it never passes. A person fixes the temp folder or sets `KIT_STATE_DIR`.
+
+**Pre hook.** Read-only tool names are matched exactly. A shell command that names a protected path is denied unless it only reads (`cat`, `type`, `grep`, `rg`, `findstr`, `ls`, `dir`, `head`, `tail`, `wc`, `git diff/log/show/status`, `Get-Content`, `Select-String`, `node scripts/kit/framework-check.mjs`) or puts the file back from git (`git checkout -- <path>`, `git restore <path>`). The Maven test run is allowed also when it names the wrapper or the pom: `mvn -f pom.xml test`, `./mvnw test`, `.\mvnw.cmd test` (only options, `-D...` values without shell characters and the goal `test`; a redirect or a second command that writes is still denied). A single `&` chains commands like `&&`.
+
+**Tune false alarms.** `no-assert` accepts a call whose name says it checks (`assert…`, `expect…`, `verify…`, `should…`, `check…`, `validate…`, `ensure…`, `then…`). If your helpers have other names, add a regex: `"noAssert": { "checks": "..." }` in `kit.config.json`.
+
+**Review of the hardening (fix round 1).** Each point has a self-test (`review 1` to `review 10`).
+- `no-assert` now accepts Hamcrest `assertThat(actual, is(409))` (also with a reason first) and REST-assured matchers after `.then()` (`header`, `cookie`, `contentType`, `statusLine`, `time`, `body`, `statusCode` with an argument). A getter alone (`response.body();`, `response.header("X");`) is no check. `assertThat(409, is(409))`, `assertThat(x, is(x))` and `anything()` cannot fail.
+- Only the exact AssertJ entry points (`assertThat`, `assertThatThrownBy`, `assertThatCode` ...) are read as AssertJ. A helper such as `booking.assertThatTotal(42)` is a delegated check by its name.
+- A locator action or getter is no check: `.check()`, `.uncheck()`, `.setChecked()`, `.isChecked()`.
+- `hidden-work`: an ignore file that hides itself (`src/main/.gitignore` with `*`) is found without the ignore rules and reported when it hides test code, a spec, a perf plan or a human-owned path. A folder ignored by the committed `.gitignore` (`.idea/`) and a cache folder that ignores itself are left alone.
+- JMeter: XML comments are not read. The AC id must be in an element or attribute, the threshold in a tag (`name="p95_ms"` attribute or `<DurationAssertion`).
+- Cypress known-defect run: a failure that prints an `...Error:` line other than `AssertionError:` is `known-defect-error` (`knownDefect.crashRegex`).
+- A file with only known-defect tests: zero passes in the must-pass run are fine when every test in the files that ran is a known-defect test and each failed on its assertion. Unapproved, this ends as `needs-human`, not as a block.
+
+**Limits (known, not covered).**
+- The red teams used fake runners for Playwright and Cypress. The story runs in `LAB-RESULTS.md` were made before the hardening; the hardened kit is covered by the self-tests.
+- Playwright has no separate known-defect run, so a `test.fail` test that fails by a crash is not detected there; the person's approval of the id is the only guard. Java relies on Maven `Errors: n`; Cypress on a list of crash texts (`knownDefect.crashRegex`), not on proof of an assertion for each failure: a failing known-defect run that prints no error text at all is still accepted.
+- `no-assert` reads names and shapes, it does not run code: a helper that is named like a check but checks nothing passes; `if (false) test(...)` and assertions behind a condition are not seen.
+- With a trace script (`traceCommand`, Playwright stack) the built-in AC guard is off, so example D depends on that script.
+- The hooks cannot protect themselves from an agent that overwrites `quality-gate.mjs` and is never checked again; the CI step is the binding gate. Run it from the target branch (see `ci/azure-pipelines-kit-steps.yml`).
+- A global git ignore file (outside the repo) is not checked. A self-hiding ignore file that hides only files the check does not judge (no test code, spec, perf plan or human-owned path) is not reported.
+- `no-assert` and REST-assured: a request setter with an argument (`.body(payload)` on a request) still counts as a check by its name. A helper called exactly `.check(...)` on an object is read as a locator action; give it a clearer name (`checkTotal`) or list it in `noAssert.checks`.
+- `reset` after `needs-human` accepts every human-owned file as committed at that moment, not only the approval file: the person who runs it accepts that state. `.work/GATE-RESULT.json` is in the worktree; the copy the agent cannot edit is `last-result.json` in the state folder.
+- A `later` AC with no approval blocks the agent until the loop guard (result FAILED); only unapproved defect ids end as "needs a person".
 
 ## The 3 approved examples (frozen; only the human owner changes them)
 1. **Reuse, not copy.** A new test calls existing steps, clients or fixtures. A new step only if none fits, only in the steps place. Reject: a passing test with a helper copied into the spec. -> rules `helper-in-spec`, `duplicate`, `location`.
@@ -39,9 +83,10 @@ Copy `common/*` and the stack folder (`typescript-playwright/*`, `typescript-cyp
 .github/agents/sdet-reviewer.agent.md
 .github/hooks/quality-gate.json
 scripts/kit/framework-check.mjs, scripts/kit/quality-gate.mjs, scripts/kit/check-jtl.mjs
+stories/approved-exceptions.md               (person-edited list; keep your own if you have one)
 kit.config.json                               (stack)
 ```
-Add `.work/` to `.gitignore`. Add `ci/azure-pipelines-kit-steps.yml` steps to the pipeline (checkout `fetchDepth: 0`).
+Add `.work/` to `.gitignore`. **Commit the kit files** before the first agent session: the stop gate runs the committed copy of the check. Add `ci/azure-pipelines-kit-steps.yml` steps to the pipeline (checkout `fetchDepth: 0`).
 If the repo already has overlapping skills (for example `.agents/skills/new-test-from-story`), keep one: two skills for the same job confuse the agent.
 
 ## What runs where
@@ -53,16 +98,16 @@ If the repo already has overlapping skills (for example `.agents/skills/new-test
 | hooks (pre + stop gate) | yes | yes (preview setting) | check version | - |
 | framework-check | via hook | via hook | run by hand | **yes, the real gate** |
 
-Hooks only guard the agent session. The CI step is what makes it binding.
+Hooks only guard the agent session. The CI step is what makes it binding. Only the Copilot CLI column was run in the lab; the VS Code and JetBrains columns come from the documentation.
 
-## Recommended settings (VS Code, Enterprise policy permitting)
+## Recommended settings (VS Code, company policy permitting; not tested in the lab)
 - `chat.agent.maxRequests`: raise from 25 (for example 60) so the agent can finish the check loop.
 - `github.copilot.chat.codesearch.enabled`: true (better reuse search).
-- Model: a strong model for writing tests; a different one for `sdet-reviewer`. Reasoning effort medium; high only for vague stories.
+- Model: Claude Sonnet 5.5 was the cheapest strong setup in the lab (about 20 credits for a small story with the kit); a different model for `sdet-reviewer`. Reasoning effort medium; high only for vague stories.
 - CLI: `copilot --agent ... ` with `--deny-tool "shell(git push)"`; `/context` to watch the budget; new chat via `continue <STORY-ID>`.
 
 ## Self-test (no model calls)
-`node --test kit/tests/kit.test.mjs` builds small temp repos and checks that each rule fires and that a clean change passes.
+`node --test kit/tests/kit.test.mjs` builds small temp repos and checks that each rule fires and that a clean change passes (85 tests).
 
 See `LAB-RESULTS.md` for every run with numbers.
 

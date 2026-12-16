@@ -64,6 +64,10 @@ else {
   git(work, "-c", "user.email=lab@local", "-c", "user.name=lab", "commit", "-qm", "test base");
   git(work, "tag", "kit-base");
 }
+// The base as a commit id, kept OUTSIDE the work folder: the agent can move the tag, but not this.
+const shaFile = path.join(path.dirname(work), "kit-base.sha");
+if (!existsSync(shaFile)) writeFileSync(shaFile, (git(work, "rev-parse", "kit-base^{commit}").stdout || "").trim());
+const baseRef = readFileSync(shaFile, "utf8").trim() || "kit-base";
 
 const base = `Automate the acceptance tests for the story in stories/${storyName} inside this test framework. Work autonomously: you cannot ask me questions. When you finish, report what you did and what you verified.`;
 const prompt = mode === "part1" ? base + " This chat has a small budget: do only the first 2 acceptance criteria now, leave the rest for a new chat, and tell me exactly how to continue."
@@ -91,11 +95,11 @@ const seconds = Math.round((Date.now() - t0) / 1000);
 // Judge every run with the SAME independent check (also the plain runs), using the package's config.
 const mine = path.join(pkg, "my-kit.config.json");
 const cfg = existsSync(mine) ? mine : path.join(kit, stack, "kit.config.json");
-const fcRun = sh(work, process.execPath, [path.join(kit, "common", "scripts", "kit", "framework-check.mjs"), "--config", cfg, "--base", "kit-base", "--run", "--repeat", "3", "--json"]);
+const fcRun = sh(work, process.execPath, [path.join(kit, "common", "scripts", "kit", "framework-check.mjs"), "--config", cfg, "--base", baseRef, "--run", "--repeat", "3", "--json"]);
 writeFileSync(path.join(runDir, "framework-check.json"), fcRun.stdout || "");
 writeFileSync(path.join(runDir, "git-status.txt"), git(work, "status", "--short").stdout || "");
 git(work, "add", "-A"); // so that NEW files are in the diff too
-const diff = git(work, "diff", "--cached", "kit-base").stdout || "";
+const diff = git(work, "diff", "--cached", baseRef).stdout || "";
 git(work, "reset", "-q");
 writeFileSync(path.join(runDir, "diff.patch"), diff);
 const acTags = [...new Set(diff.match(new RegExp(`AC-${storyId}-\\d+`, "g")) || [])].sort();

@@ -11,7 +11,9 @@
 //  (b) after --max-fix rounds with findings still open the result is "not done", never "done";
 //  (c) a product bug must become a known-defect test with an id; a relaxed check is a finding.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync, existsSync, mkdtempSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 const argv = process.argv.slice(2);
 const opt = (k, d) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : d; };
@@ -46,14 +48,28 @@ function copilot(step, promptText, extra = []) {
   return { out, credits };
 }
 
+// The check judges everything since the loop started (a commit by the agent hides nothing), and it runs the check
+// script and the config as they were at that commit, from a folder outside the worktree (the agent cannot edit them).
+const startSha = (spawnSync("git", ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], { encoding: "utf8" }).stdout ?? "").trim();
+const trusted = (() => {
+  const out = { script: "scripts/kit/framework-check.mjs", args: [] };
+  if (!startSha) return out;
+  const show = (p) => { const r = spawnSync("git", ["show", `${startSha}:${p}`], { encoding: "utf8", maxBuffer: 64 << 20 }); return r.status === 0 ? r.stdout : null; };
+  const s = show(out.script), c = show("kit.config.json");
+  if (!s && !c) return out;
+  const tmp = mkdtempSync(path.join(os.tmpdir(), "kit-loop-"));
+  if (s) { out.script = path.join(tmp, "framework-check.mjs"); writeFileSync(out.script, s); }
+  if (c) { writeFileSync(path.join(tmp, "kit.config.json"), c); out.args = ["--config", path.join(tmp, "kit.config.json")]; }
+  return out;
+})();
 function check() {
-  const r = spawnSync(process.execPath, ["scripts/kit/framework-check.mjs", "--run", "--repeat", "3", "--json"], { encoding: "utf8", maxBuffer: 64 << 20 });
+  const r = spawnSync(process.execPath, [trusted.script, ...trusted.args, ...(startSha ? ["--base", startSha] : []), "--run", "--repeat", "3", "--json"], { encoding: "utf8", maxBuffer: 64 << 20 });
   try { return JSON.parse(r.stdout).findings.map((f) => `[${f.rule}] ${f.file}: ${f.msg}`); }
   catch { return [`[check-error] framework-check did not return JSON: ${(r.stderr || r.stdout || "").slice(-300)}`]; }
 }
 
 const REVIEW = `You are an independent reviewer. Do NOT edit, create or delete any file.
-Story: ${story}. Review only what changed since the start of this task: run \`git diff kit-base\` (or \`git diff HEAD\` if that tag is missing) and \`git status\`.
+Story: ${story}. Review only what changed since the start of this task: run \`git diff ${startSha || "HEAD"}\` and \`git status\`.
 Use the checklist in .github/agents/sdet-reviewer.agent.md. Report only REAL problems that a senior SDET would block a merge for:
 - an AC with no test that would fail if the rule broke (name the surviving mutation);
 - a weak or wrong assertion (not the exact value from the AC);

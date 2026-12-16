@@ -1,13 +1,14 @@
-# Copilot kit — test it on your work laptop
+# Copilot kit: test it on your work laptop
 
-This package lets you test the kit with your Enterprise Copilot account, without help.
-Time: about 2 hours. Cost: about 10–20 Copilot credits for step 4.
+This package lets you compare plain Copilot and the kit on your own test repo, with your work Copilot account, without help.
+Time: about 2 hours. Cost for step 4 depends on the model. In the lab the 6 runs cost 12.9 credits with model "auto" on the Free plan. With Claude Sonnet 5.5 one kit run cost 16 to 54 credits.
+Not tested in the lab: a Copilot Enterprise or Business account (all lab runs used personal accounts), and hooks outside Copilot CLI.
 
 ## The data rule (read first)
-- Everything runs on your laptop. The only service that gets code is **GitHub Copilot** itself.
+- The kit runs on your laptop. Code leaves it only through your **GitHub Copilot** client. Copilot can use a model from another company: check with your company which models are allowed.
 - The kit has **no network calls**. The scripts only run `git`, `node` and your test command.
 - Results stay in the `runs\` folder. The `transcript.md` files contain code: **never send them out.**
-- Send me only `RESULTS.md` (numbers and yes/no).
+- Share only `RESULTS.md` (numbers and yes/no) with your team.
 - If a company policy blocks a step, **stop**. Do not work around it (for example with another tool or a personal account).
 
 ## What you need
@@ -33,16 +34,16 @@ copilot
 /model
 /exit
 ```
-**Expected:** you are signed in as your work user, and `/model` lists the Enterprise models.
-Pick one strong model name from the list and use it in all runs below. Write it in `RESULTS.md`.
+**Expected:** you are signed in as your work user, and `/model` lists the models of your plan.
+Pick one strong model name from the list and use it in all runs below (in the lab, Claude Sonnet 5.5 was the cheapest strong setup). Write it in `RESULTS.md`.
 Type `/model` yourself in the interactive session and read the list on screen. Other ways to list models (for example through ACP) may show 0 even when models are available.
 
 ## Step 2 — Check the kit itself (no Copilot calls)
 ```
 node --test --test-reporter=tap kit\tests\kit.test.mjs
 ```
-**Expected:** the last lines show `# pass 44` and `# fail 0`.
-If anything fails, stop and send me the names of the failing tests (no other output).
+**Expected:** the last lines show `# pass 85` and `# fail 0`.
+If anything fails, stop and note the names of the failing tests (no other output).
 
 ## Step 3 — Fit the kit to your framework
 1. Copy `kit\<stack>\kit.config.json` (stack = `typescript-playwright`, `typescript-cypress` or `java`) to `my-kit.config.json` in the package folder.
@@ -79,6 +80,7 @@ node tools\run-once.mjs --repo $R --story $S --stack $K --model $M --label C1-pa
 node tools\run-once.mjs --repo $R --story $S --stack $K --model $M --label C2-continue --with-kit --mode continue --reuse <work folder printed by C1>
 ```
 `run-once.mjs` needs only Node.js, so the PowerShell script policy does not matter.
+Each run has a cap of 80 credits. For a large story add `--max-credits 200`: in the lab a strong model was cut off at 80 before the tests were green.
 The PowerShell version does the same job. If you prefer it, start it in a bypass process (no admin, no policy change):
 `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\tools\run-once.ps1 -Repo $R -Story $S -Stack $K -Model $M -Label A1-plain`
 If `copilot` is not on PATH, add `--copilot-js <path to @github\copilot\npm-loader.js>`.
@@ -87,6 +89,7 @@ Your repo is never changed: each run works on a fresh clone in `runs\<label>-<ti
 **Expected:**
 - Every run prints a result and writes `result.json`.
 - In the lab, the kit runs had **0 findings**, every AC tagged, and the open questions listed. The plain runs missed some of that.
+- If the story has a real product bug, a kit run marks the test as a known defect with an id. The result is then `needs-human` until a person adds the id to `stories/approved-exceptions.md` (see `kit\README.md`, "Hardening").
 - C2 should read `.work\STATE.md` and continue, not start again. In the lab it cost about 0.35 to 0.46 credits.
 - C1 often ignores "only the first 2" and does all ACs (seen in 2 of 2 lab runs). Then C2 only checks and stops. Write down what C1 did.
 
@@ -102,7 +105,7 @@ git clean -fd
 node scripts\kit\copilot-loop.mjs --story stories\QA-123-short-title.md --model <model name> --review-model <a different model>
 ```
 **Expected:** it prints `kit loop: done` or `kit loop: not done` with the open findings. `.work\loop\` holds each chat's prompt and answer, and `result.json` holds the credits.
-In the lab, the loop cost 1.6 to 8 credits. On the hard Playwright story, its review chat found a flaky test that one run alone missed.
+In the lab, the loop cost 1.6 to 7.8 credits with model "auto" on the Free plan, and 77 to 286 credits with the strongest models. It gave the same quality as the kit alone for 1.3 to 2.3 times the credits. On the hard Playwright story, its review chat found a flaky test that one run alone missed.
 Write it in `RESULTS.md` as run L1.
 
 ## Step 5 — Do hooks run in the GitHub Copilot app?
@@ -122,13 +125,13 @@ In a branch of your real repo (with your team's normal review):
 ---
 
 ## Optional step 7 — OpenCode as a second harness (Copilot stays the only provider)
-Only if your company allows OpenCode. GitHub supports Copilot sign-in in OpenCode for paid plans. It did NOT work on a Copilot Free account in the lab (no models were listed).
+Only if your company allows OpenCode. GitHub supports Copilot sign-in in OpenCode for paid plans. It did NOT work on a Copilot Free account in the lab (no models were listed). On a Pro+ account it finished 2 of 2 lab stories clean with the kit files (one run each). It does not run the hooks and does not show credits.
 1. Install the approved OpenCode build. Copy `kit\opencode\opencode.json` to the repo root of the throw-away clone, next to the kit.
    It allows only the `github-copilot` provider, switches off OpenCode's own free models and sharing, and blocks `git push`.
 2. Run `opencode auth login`, choose GitHub Copilot and your work GitHub, and finish the device sign-in in your browser.
-3. Run `opencode models github-copilot`. **Expected:** the same Enterprise models as in step 1. If you see models from any other provider, stop.
+3. Run `opencode models github-copilot`. **Expected:** the same models as in step 1. If you see models from any other provider, stop.
 4. Run one story: `opencode run -m github-copilot/<model> "Automate the acceptance tests for the story in stories/<file> inside this test framework. When you finish, run node scripts/kit/framework-check.mjs --run and report."`
-   OpenCode does not run the Copilot hooks, so check the result yourself with `node scripts/kit/framework-check.mjs --run`. Write the numbers in `RESULTS.md` as run D1.
+   OpenCode does not run the Copilot hooks, so check the result yourself with `node scripts/kit/framework-check.mjs --run --repeat 3`. Write the numbers in `RESULTS.md` as run D1.
 
 ## When to stop and ask
 - Step 2 fails.
