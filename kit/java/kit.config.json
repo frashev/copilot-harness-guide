@@ -64,7 +64,7 @@
     },
     {
       "id": "hard-data",
-      "re": "\\b[A-Za-z]*(?:Id|ID|_id|\\bid)\\b[\"']?\\s*(?:=|:|\\()\\s*[\"']?\\d{3,}L?\\b",
+      "re": "\\b(?:[a-z][A-Za-z]*(?:Id|ID)|\\w+_id|id|ID)\\b[\"']?\\s*(?:=|:|\\()\\s*[\"']?\\d{3,}L?\\b",
       "why": "hard-coded id from a shared environment. Create the data in the test (builder or API) and use what it returns."
     }
   ],
@@ -89,6 +89,7 @@
   "repeatFlag": null,
   "resultRegex": {
     "passed": "Tests run: (\\d+)",
+    "passedIsTotal": true,
     "failed": "Failures: (\\d+)",
     "skipped": "Skipped: (\\d+)",
     "errors": "Errors: (\\d+)"
