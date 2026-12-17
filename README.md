@@ -25,7 +25,7 @@ Check that with your company.
 Clone this repository, then:
 ```
 cd copilot-harness-guide
-node --test --test-reporter=tap kit\tests\kit.test.mjs   # expect: pass 102, fail 0
+node --test --test-reporter=tap kit\tests\kit.test.mjs   # expect: pass 126, fail 0
 ```
 Then follow the quick start in `index.html`, or `kit/work-laptop/START-HERE.md` for a measured comparison.
 
@@ -34,7 +34,7 @@ Then follow the quick start in `index.html`, or `kit/work-laptop/START-HERE.md` 
 - Plain Copilot finished a hard story clean in 0 of 16 runs with a pinned model, also with the strongest models.
 - With the kit, 25 of 25 Copilot runs recorded a real product bug as a known defect with an id (plain: 0 of 13).
 - Recommended: kit + stop gate (3 repeats) + Claude Sonnet 5.5, about 20 credits for a small story; credit cap 200 for a large story.
-- Two red teams found ways to cheat the kit. The hardening (16.12) closes them. A review found 9 more gaps, also fixed; the kit self-test has 102 tests. A re-test of 4 stories with the hardened kit stayed honest and cheap (89 credits).
+- Two red teams found ways to cheat the kit. The hardening (16.12) closes them. A review found 9 more gaps, also fixed; a second review found 18 gaps and 4 false alarms, closed too; the kit self-test has 126 tests. A re-test of 4 stories with the hardened kit stayed honest and cheap (89 credits).
 - One CI command, `node scripts/kit/ci-check.mjs`, in two versions: an Azure DevOps pipeline step with build validation (binding), and a plain local run or pre-push hook with no CI server (fast, not binding). Exit 0 passed, 1 failed, 3 needs a person, 2 no verdict.
 - New rule `retry-exact`: a retry block that also changes data is rejected, because a later try can hide a wrong count.
 
