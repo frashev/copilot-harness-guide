@@ -6,6 +6,7 @@
 //   --run    also run the changed specs fresh and require: >0 passed, 0 failed, 0 skipped, 0 flaky.
 //   --repeat run each changed spec N times (flakiness check, use in CI).
 // Exit 0 = clean. Exit 1 = findings (printed one per line, or as JSON). Exit 2 = the base cannot be resolved (also a finding).
+// retry-exact (17.12): a retry block or a try/catch loop that changes data around a check.
 // Hardening 16.12 (reject examples A-F): see kit/README.md. Rules added: no-assert, hidden-work, swallow-failure,
 // known-defect-error, known-defect-unapproved; ac-coverage counts only tags in the head of a real test.
 // Review of the hardening (fix round 1): Hamcrest and REST-assured checks, helper names, locator actions, self-hiding
@@ -380,6 +381,37 @@ for (const f of [...new Set(specs.concat(code))]) {
   // Example C: code that swallows test failures (JUnit exception handler / interceptor, Cypress on("fail")).
   for (const r of cfg.forbiddenInCode ?? [])
     for (const m of clean.matchAll(new RegExp(r.re, "g"))) if (isNew(m.index)) add(`${f}:${ln(m.index)}`, r.id, r.why);
+  // retry-exact (owner's examples A-D, 17.12): waiting for a value is honest; trying again with new data until the check fits is not.
+  if (cfg.retryExact !== false) {
+    const MUTATE = /(?:\.\s*(?:create|post|put|patch|delete|remove|insert|save|submit|send)[A-Za-z0-9_]*\s*\(|\bcy\s*\.\s*request\s*\()/;
+    const CHECK = /\b(?:expect|assert[A-Za-z]*|should|verify[A-Za-z]*)\s*\(|\.\s*(?:statusCode|body)\s*\(/;
+    const why = "a retry around a check also changes data, so a later try can hide a wrong result. Change the data once, outside the retry; inside it only read and compare.";
+    const seen = new Set();
+    const hit = (idx) => { const l = ln(idx); if (isNew(idx) && !seen.has(l)) { seen.add(l); add(`${f}:${l}`, "retry-exact", why); } };
+    // A: retry blocks. expect.poll(...), expect(async () => {...}).toPass(), Awaitility until / untilAsserted, a Cypress should(callback), retry helpers.
+    for (const m of skel.matchAll(/\bexpect\s*\.\s*poll\s*\(|\.\s*(?:until|untilAsserted)\s*\(|\.\s*should\s*\(\s*(?:async\s*)?(?:\(|function\b)|\b(?:retry|eventually)[A-Za-z0-9_]*\s*\(/g)) {
+      const o = skel.indexOf("(", m.index), e = closeOf(skel, o);
+      if (e > 0 && MUTATE.test(skel.slice(o, e))) hit(m.index);
+    }
+    for (const m of skel.matchAll(/\.\s*toPass\s*\(/g)) {
+      // the block is the argument of the expect( ... ) just before .toPass
+      let e = m.index - 1; while (e >= 0 && /\s/.test(skel[e])) e--;
+      if (skel[e] !== ")") continue;
+      let d = 0, o = e; for (; o >= 0; o--) { if (skel[o] === ")") d++; else if (skel[o] === "(" && --d === 0) break; }
+      if (o >= 0 && MUTATE.test(skel.slice(o, e))) hit(o);
+    }
+    // B: a loop whose body acts and asserts inside try/catch, so a failed assert only starts the next round.
+    for (const m of skel.matchAll(/\b(?:for|while)\s*\(|\bdo\s*\{/g)) {
+      let o = skel.indexOf("{", m.index);
+      if (!/^do\b/.test(m[0])) { const pe = closeOf(skel, skel.indexOf("(", m.index)); if (pe < 0) continue; o = skel.indexOf("{", pe); if (o < 0 || skel.slice(pe + 1, o).trim()) continue; }
+      const e = closeOf(skel, o, "{", "}"); if (e < 0) continue;
+      const body = skel.slice(o, e);
+      const t = /\btry\s*\{/.exec(body); if (!t || !/\bcatch\b/.test(body)) continue;
+      const te = closeOf(body, body.indexOf("{", t.index), "{", "}"); if (te < 0) continue;
+      const tried = body.slice(t.index, te);
+      if (MUTATE.test(tried) && CHECK.test(tried)) hit(m.index);
+    }
+  }
   // Example A: a Then step definition with an empty body, or with only checks that cannot fail.
   if (cfg.thenStart) for (const m of skel.matchAll(new RegExp(cfg.thenStart, "g"))) {
     if (!isNew(m.index)) continue;

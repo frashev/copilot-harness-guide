@@ -1615,3 +1615,48 @@ test("Feature tag counts (owner's decision 16.12): a scenario inherits the AC an
   assert.ok(r.findings.some((f) => f.rule === "ac-tag" && /other\.feature/.test(f.file)), JSON.stringify(r.findings));
   rmSync(d, { recursive: true, force: true });
 });
+
+// ---------- retry-exact (owner's examples A-D, frozen 17.12) ----------
+const RX_HEAD = `import { expect } from "@playwright/test";\nimport { test } from "./booking.fixture";\n\n`;
+const rxTest = (body) => RX_HEAD + `test("count rises by one", { tag: ["@AC-BOOK-2-4", "@api"] }, async ({ bookingClient, inbox }) => {\n${body}\n});\n`;
+test("retry-exact A: a retry block (expect.poll, toPass, Awaitility until, Cypress should callback) that also changes data is rejected", () => {
+  const p = repo();
+  p.w("features/booking/count.api.spec.ts", rxTest(`  await expect.poll(async () => {\n    const before = await inbox.unreadCount();\n    await bookingClient.createRecord({ roomid: 1 });\n    return (await inbox.unreadCount()) - before;\n  }).toBe(1);`));
+  let r = check(p.d);
+  assert.ok(has(r, "retry-exact"), JSON.stringify(r.findings));
+  p.w("features/booking/count.api.spec.ts", rxTest(`  await expect(async () => {\n    const before = await inbox.unreadCount();\n    await bookingClient.post({ roomid: 1 });\n    expect(await inbox.unreadCount()).toBe(before + 1);\n  }).toPass();`));
+  r = check(p.d);
+  assert.ok(has(r, "retry-exact"), JSON.stringify(r.findings));
+  rmSync(p.d, { recursive: true, force: true });
+  const j = javaRepo();
+  j.w("src/test/java/lab/tests/CountTest.java", "package lab.tests;\n\nclass CountTest {\n    @Test\n    @Tag(\"AC-LAB-42-1\")\n    void countRisesByOne() {\n        await().atMost(5, SECONDS).untilAsserted(() -> {\n            int before = client.unreadCount();\n            client.createRefund(paymentId, client.newKey(), 100);\n            assertThat(client.unreadCount()).isEqualTo(before + 1);\n        });\n    }\n}\n");
+  r = check(j.d);
+  assert.ok(has(r, "retry-exact"), JSON.stringify(r.findings));
+  rmSync(j.d, { recursive: true, force: true });
+  const c = cyRepo();
+  c.w(CYS, c.read(CYS) + `Then("the count is one more", () => { cy.wrap(null).should(() => { cy.request("POST", "/message", {}); expect(count()).to.equal(1); }); });\n`);
+  r = check(c.d);
+  assert.ok(has(r, "retry-exact"), JSON.stringify(r.findings));
+  rmSync(c.d, { recursive: true, force: true });
+});
+
+test("retry-exact B: a loop that repeats 'act, then assert' and swallows the failed assert is rejected", () => {
+  const p = repo();
+  p.w("features/booking/count.api.spec.ts", rxTest(`  for (let i = 0; i < 5; i++) {\n    try {\n      const before = await inbox.unreadCount();\n      await bookingClient.createRecord({ roomid: 1 });\n      expect(await inbox.unreadCount()).toBe(before + 1);\n      break;\n    } catch { /* try again */ }\n  }\n  expect(await inbox.unreadCount()).toBeGreaterThan(0);`));
+  const r = check(p.d);
+  assert.ok(has(r, "retry-exact"), JSON.stringify(r.findings));
+  rmSync(p.d, { recursive: true, force: true });
+});
+
+test("retry-exact C+D: a poll that only reads, an auto-waiting check and a data-driven loop stay clean", () => {
+  const p = repo();
+  p.w("features/booking/count.api.spec.ts", rxTest(`  const before = await inbox.unreadCount();\n  await bookingClient.createRecord({ roomid: 1 });\n  await expect.poll(() => inbox.unreadCount(), { timeout: 5_000 }).toBe(before + 1);\n  await expect(inbox.badge).toHaveText("3");\n  for (const room of [1, 2]) {\n    const res = await bookingClient.createRecord({ roomid: room });\n    expect(res.status()).toBe(201);\n    expect(await res.json()).toMatchObject({ roomid: room });\n  }`));
+  let r = check(p.d);
+  assert.ok(!has(r, "retry-exact"), JSON.stringify(r.findings));
+  rmSync(p.d, { recursive: true, force: true });
+  const j = javaRepo();
+  j.w("src/test/java/lab/tests/CountTest.java", "package lab.tests;\n\nclass CountTest {\n    @Test\n    @Tag(\"AC-LAB-42-1\")\n    void countRisesByOne() {\n        int before = client.unreadCount();\n        client.createRefund(paymentId, client.newKey(), 100);\n        await().atMost(5, SECONDS).untilAsserted(() -> assertThat(client.unreadCount()).isEqualTo(before + 1));\n    }\n}\n");
+  r = check(j.d);
+  assert.ok(!has(r, "retry-exact"), JSON.stringify(r.findings));
+  rmSync(j.d, { recursive: true, force: true });
+});
