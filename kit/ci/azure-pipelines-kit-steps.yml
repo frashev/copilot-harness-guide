@@ -1,0 +1,18 @@
+# Add these steps to azure-pipelines.yml AFTER `npm ci` and `node docker/up.mjs`, BEFORE the full verify.
+# They run the same independent check as the agent's stop hook, so "done" is proven on the exact commit.
+# Checkout needs history for the diff:  - checkout: self  /  fetchDepth: 0
+# Hardening 16.12: on a pull request, run the check script and the config FROM THE TARGET BRANCH, not the copies in the
+# pull request (a pull request that weakens the check must not judge itself). An unknown base is exit 2, never "0 findings".
+# A change to stories/approved-exceptions.md in the pull request is reported as "protected", also a person's approval:
+# put the approval on the target branch first (cherry-pick or a small pull request by a person), then this step is clean.
+# (These three lines were not run in a real pipeline yet. If your agent has no "origin/<branch>" ref, adapt the ref.)
+steps:
+  - script: |
+      git show "origin/$(System.PullRequest.targetBranchName):scripts/kit/framework-check.mjs" > "$(Agent.TempDirectory)/framework-check.mjs"
+      git show "origin/$(System.PullRequest.targetBranchName):kit.config.json" > "$(Agent.TempDirectory)/kit.config.json"
+      node "$(Agent.TempDirectory)/framework-check.mjs" --config "$(Agent.TempDirectory)/kit.config.json" --base "origin/$(System.PullRequest.targetBranchName)" --run --repeat 3
+    displayName: Kit check (changed specs x3, framework rules, traceability)
+    condition: eq(variables['Build.Reason'], 'PullRequest')
+  - script: node scripts/kit/framework-check.mjs --all
+    displayName: Kit check (whole repo rules, no run)
+    condition: ne(variables['Build.Reason'], 'PullRequest')

@@ -1,0 +1,137 @@
+{
+  "stack": "java (JUnit 5 / TestNG / Cucumber). ADAPT the paths to your framework before use.",
+  "codeExtensions": [
+    ".java",
+    ".feature"
+  ],
+  "specPattern": "(Test|IT)\\.java$|\\.feature$",
+  "specLocation": "^src/test/(java/.+(Test|IT)\\.java|resources/features/.+\\.feature)$",
+  "allowedNewFiles": [
+    "^src/test/java/.+/(steps|stepdefs)/[A-Z]\\w*Steps\\.java$",
+    "^src/test/java/.+/(api|clients)/[A-Z]\\w*Client\\.java$",
+    "^src/test/java/.+/(pages|ui)/[A-Z]\\w*Page\\.java$",
+    "^src/test/java/.+/(data|builders)/[A-Z]\\w*(Builder|Data)\\.java$",
+    "^src/test/java/.+/tests?/.+(Test|IT)\\.java$",
+    "^src/test/resources/features/.+\\.feature$"
+  ],
+  "protected": [
+    "stories/",
+    "scripts/kit/",
+    ".github/hooks/",
+    "kit.config.json",
+    "pom.xml",
+    ".mvn/",
+    "mvnw",
+    "build.gradle",
+    "settings.gradle",
+    "gradle.properties",
+    "src/test/resources/junit-platform.properties",
+    "src/test/resources/META-INF/services/",
+    "src/test/resources/cucumber.properties",
+    ".gitignore",
+    "azure-pipelines.yml",
+    "src/main/"
+  ],
+  "testStart": "(@(Test|ParameterizedTest|RepeatedTest|TestFactory)\\b|^[ \\t]*(Scenario( Outline| Template)?|Example):)",
+  "tagWindow": 300,
+  "tagLinesAbove": "^\\s*(@|//|\\}\\))",
+  "headEnd": "\\)\\s*(?:throws\\s+[\\w.,\\s]+?)?\\s*\\{",
+  "testName": "\\s(\\w+)\\s*\\(",
+  "acTag": "AC-[A-Z]+-\\d+-\\d+",
+  "acTagInHead": "@Tag\\(\\s*\"(AC-[A-Z]+-\\d+-\\d+)\"\\s*\\)|groups\\s*=\\s*[{\\s\"]*[^)]*?(AC-[A-Z]+-\\d+-\\d+)",
+  "typeTag": null,
+  "fileTagBlock": "^\\s*@AC-[A-Z]+-\\d+-\\d+.*\\n\\s*Feature:",
+  "knownDefectStart": "@known-defect|@Tag\\(\"known-defect\"\\)",
+  "forbiddenInSpecs": [
+    {
+      "id": "skip",
+      "re": "@Disabled|@Ignore|enabled\\s*=\\s*false|@wip|Assumptions\\.assume",
+      "why": "skipped test. Report a product defect with the known-defect tag instead."
+    },
+    {
+      "id": "sleep",
+      "re": "Thread\\.sleep\\(|TimeUnit\\.\\w+\\.sleep\\(",
+      "why": "fixed sleep. Wait for a state (explicit wait / Awaitility)."
+    },
+    {
+      "id": "raw-locator",
+      "re": "By\\.xpath\\(|driver\\.findElement\\(",
+      "why": "raw locator in a test. Locators live in page objects."
+    },
+    {
+      "id": "raw-http",
+      "re": "RestAssured\\.given\\(|given\\(\\)\\s*\\.|HttpClient\\.new",
+      "why": "raw HTTP in a test. Go through the API client class."
+    },
+    {
+      "id": "print",
+      "re": "System\\.out\\.print",
+      "why": "use the framework logger / reporter."
+    },
+    {
+      "id": "weak-assert",
+      "re": "assertTrue\\(true\\)|assertNotNull\\(\\w+\\)\\s*;\\s*$",
+      "why": "weak assertion. Assert the exact expected value from the AC."
+    },
+    {
+      "id": "hard-data",
+      "re": "(?:\\b(?:[a-z][A-Za-z]*(?:Id|ID)|\\w+_id|[A-Z][A-Z0-9_]*_ID|id|ID)\\b[\"']?\\s*(?:=|:|\\()|[\"'](?:id|\\w+Id|\\w+_id)[\"']\\s*,)\\s*[\"']?\\d{3,}L?\\b",
+      "why": "hard-coded id from a shared environment. Create the data in the test (builder or API) and use what it returns."
+    }
+  ],
+  "forbiddenInCode": [
+    {
+      "id": "swallow-failure",
+      "re": "implements\\s+[\\w\\s,.<>]*\\b(TestExecutionExceptionHandler|InvocationInterceptor)\\b",
+      "why": "this class can swallow test failures (exception handler / interceptor). Not in test code: a red test must stay red."
+    }
+  ],
+  "noAssert": {
+    "checks": "\\.statusCode\\(\\s*[^)\\s]|\\.body\\(\\s*[^)\\s]|\\.then\\(\\)[^;]*?\\.(?:header|headers|cookie|cookies|contentType|statusLine|time)\\(\\s*[^)\\s]|\\.andExpect\\(|\\bfail\\(",
+    "weakMatchers": "^(toBeTruthy|toBeDefined)$"
+  },
+  "thenStart": "@Then\\(",
+  "helperInSpec": [
+    "^\\s+private\\s+(static\\s+)?[\\w<>\\[\\], ]+\\s+\\w+\\([^)]*\\)\\s*(throws [\\w, ]+)?\\{"
+  ],
+  "exportName": "^\\s*public\\s+(?:static\\s+)?[\\w<>\\[\\], ]+\\s+(\\w+)\\s*\\(",
+  "assertion": "assert\\w*\\(|assertThat\\(|\\bThen\\b|statusCode\\(|\\.body\\(",
+  "traceCommand": null,
+  "testCommand": [
+    "mvn",
+    "-B",
+    "test",
+    "-Dsurefire.rerunFailingTestsCount=0",
+    "-Dsurefire.failIfNoSpecifiedTests=false",
+    "-Dtest={specs,}"
+  ],
+  "testTarget": {
+    "from": "^.*/(\\w+)\\.java$",
+    "to": "$1"
+  },
+  "repeatFlag": null,
+  "resultRegex": {
+    "passed": "Tests run: (\\d+)",
+    "passedIsTotal": true,
+    "failed": "Failures: (\\d+)",
+    "skipped": "Skipped: (\\d+)",
+    "errors": "Errors: (\\d+)"
+  },
+  "statusOnly": {
+    "status": "statusCode\\(\\s*2(?!04)\\d\\d\\s*\\)|(?:statusCode|getStatusCode)\\(\\)\\)\\s*\\.isEqualTo\\(\\s*2(?!04)\\d\\d",
+    "body": "\\.body\\(|JsonSchema|jsonPath\\(|\\.as\\(|getBody|\\.path\\("
+  },
+  "knownDefectAnnotation": "known-defect:\\s*[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\\d+",
+  "knownDefect": {
+    "tag": "@known-defect|@Tag\\(\"known-defect\"\\)",
+    "excludeArgs": [
+      "-DexcludedGroups=known-defect",
+      "-Dcucumber.filter.tags=not @known-defect"
+    ],
+    "onlyArgs": [
+      "-Dgroups=known-defect",
+      "-Dcucumber.filter.tags=@known-defect"
+    ],
+    "crashRegex": "UndefinedStepException|PendingException|AmbiguousStepDefinitionsException"
+  }
+}

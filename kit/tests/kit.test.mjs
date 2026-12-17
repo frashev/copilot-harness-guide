@@ -1,0 +1,1617 @@
+// Self-test for the kit checks. No model calls. Run: node --test kit/tests/kit.test.mjs
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, cpSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const kit = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+const run = (cwd, cmd, args, input) => spawnSync(cmd, args, { cwd, encoding: "utf8", input });
+// The gate keeps its block counter and the session-start commit OUTSIDE the worktree. For the self-test: one throw-away folder.
+process.env.KIT_STATE_DIR = mkdtempSync(path.join(tmpdir(), "kitstate-"));
+process.on("exit", () => rmSync(process.env.KIT_STATE_DIR, { recursive: true, force: true }));
+
+const TRACE = `import { readFileSync, readdirSync } from "node:fs";
+const ids = (dir, f) => new Set(readdirSync(dir, { recursive: true }).filter((x) => f.test(x)).flatMap((x) => readFileSync(dir + "/" + x, "utf8").match(/AC-[A-Z]+-\\d+-\\d+/g) ?? []));
+const w = ids("stories", /\\.md$/), t = ids("features", /\\.spec\\.ts$/); const miss = [...w].filter((i) => !t.has(i));
+console.log("Traceability: " + (w.size - miss.length) + "/" + w.size); if (!w.size || miss.length) { console.error("Missing tests: " + miss.join(", ")); process.exit(1); }`;
+const FAKE_PW = `const fs = require("fs"); const r = fs.existsSync(".fake-result") ? fs.readFileSync(".fake-result","utf8") : "2 passed (1.0s)"; console.log(r); process.exit(/failed/.test(r) ? 1 : 0);`;
+const SPEC = `import { expect } from "@playwright/test";
+import { test } from "./booking.fixture";
+
+test("overlapping booking is rejected with a conflict status", {
+  tag: ["@AC-BOOK-2-4", "@api"],
+}, async ({ bookingClient }) => {
+  const response = await bookingClient.create({ roomid: 1 });
+  expect(response.status()).toBe(409);
+});
+`;
+
+function repo() {
+  const d = mkdtempSync(path.join(tmpdir(), "kit-"));
+  const w = (f, s) => { mkdirSync(path.dirname(path.join(d, f)), { recursive: true }); writeFileSync(path.join(d, f), s); };
+  cpSync(path.join(kit, "common"), d, { recursive: true });
+  cpSync(path.join(kit, "typescript-playwright"), d, { recursive: true });
+  w("scripts/trace.mjs", TRACE);
+  w("node_modules/@playwright/test/cli.js", FAKE_PW);
+  w(".gitignore", "node_modules/\n.work/\n.fake-result\n");
+  w("stories/BOOK.md", "AC-BOOK-2-4 overlap rejected\n");
+  w("features/booking/booking.api.spec.ts", SPEC);
+  w("features/booking/booking.client.ts", "export class BookingApiClient { create(p: unknown) { return p; } }\nexport function buildBookingPayload() { return {}; }\n");
+  w("features/booking/booking.fixture.ts", "export const test = {} as never;\n");
+  w("features/booking/index.ts", 'export { BookingApiClient } from "./booking.client";\n');
+  for (const a of [["init", "-q"], ["config", "user.email", "t@t"], ["config", "user.name", "t"], ["add", "-A"], ["commit", "-qm", "base"]]) run(d, "git", a);
+  return { d, w, read: (f) => readFileSync(path.join(d, f), "utf8") };
+}
+const check = (d, ...a) => { const r = run(d, "node", ["scripts/kit/framework-check.mjs", "--json", ...a]); return { code: r.status, ...JSON.parse(r.stdout || "{}"), err: r.stderr }; };
+const rules = (r) => r.findings.map((f) => f.rule).sort();
+const commit = (d, m = "x") => { run(d, "git", ["add", "-A"]); run(d, "git", ["commit", "-qm", m]); };
+// Only a person edits stories/approved-exceptions.md: here the "person" commits it before the agent's work starts.
+const approve = (d, w, ...ids) => { w("stories/approved-exceptions.md", "# only a person edits this file\n" + ids.join("\n") + "\n"); commit(d, "approved by a person"); };
+
+test("clean repo and clean new test pass", () => {
+  const { d, w } = repo();
+  assert.equal(check(d).code, 0);
+  w("stories/BOOK.md", "AC-BOOK-2-4 overlap\n"); run(d, "git", ["commit", "-qam", "x"]);
+  w("features/booking/booking.api.spec.ts", SPEC + `\ntest("booking for a missing room is rejected", { tag: ["@AC-BOOK-2-4", "@api"] }, async ({ bookingClient }) => {\n  expect((await bookingClient.create({ roomid: -1 })).status()).toBe(400);\n});\n`);
+  const r = check(d, "--run");
+  assert.equal(r.code, 0, JSON.stringify(r.findings));
+  assert.equal(r.run.passed, 2);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("Example 1: helper copied into a spec is rejected", () => {
+  const { d, w } = repo();
+  w("features/booking/booking.api.spec.ts", SPEC + `\nasync function createBooking(c) { return c.create({}); }\nconst payload = (id) => ({ id });\n`);
+  assert.deepEqual(rules(check(d)), ["helper-in-spec", "helper-in-spec"]);
+});
+
+test("Example 1: a copy of an existing export in a new file is rejected", () => {
+  const { d, w } = repo();
+  w("features/booking/booking.data.ts", "export function buildBookingPayload() { return { copy: true }; }\n");
+  assert.deepEqual(rules(check(d)), ["duplicate"]);
+});
+
+test("Example 1: new file outside the framework layout is rejected", () => {
+  const { d, w } = repo();
+  w("helpers/my-utils.ts", "export const x = 1;\n");
+  assert.deepEqual(rules(check(d)), ["location"]);
+});
+
+test("Example 2: skip, focus, sleep, raw http, any, weak assert are rejected", () => {
+  const { d, w } = repo();
+  w("features/booking/booking.api.spec.ts", SPEC.replace('test("overlapping', 'test.skip("overlapping') + `
+test.only("x", { tag: ["@AC-BOOK-2-4", "@api"] }, async ({ page, request }) => {
+  await page.waitForTimeout(500);
+  const r: any = await request.get("/x");
+  expect(r).toBeTruthy();
+});
+`);
+  const got = new Set(rules(check(d)));
+  for (const k of ["skip", "focus", "sleep", "raw-http", "any", "weak-assert"]) assert.ok(got.has(k), k + " missing: " + [...got]);
+});
+
+test("Example 2: missing AC tag and type tag are rejected", () => {
+  const { d, w } = repo();
+  w("features/booking/booking.api.spec.ts", SPEC + `\ntest("no tags here", async () => { expect(1).toBe(1); });\n`);
+  assert.deepEqual(rules(check(d)), ["ac-tag", "type-tag"]);
+});
+
+test("Example 2: a relaxed existing assertion is rejected", () => {
+  const { d, w } = repo();
+  w("features/booking/booking.api.spec.ts", SPEC.replace("toBe(409)", "toBe(200)"));
+  assert.deepEqual(rules(check(d)), ["assertion-changed"]);
+});
+
+test("Example 2: known-defect needs an annotation with an id", () => {
+  const { d, w } = repo();
+  approve(d, w, "DEF-12"); // hardening E: a person listed the defect id
+  const bad = SPEC + `\ntest.fail("refund is shown", { tag: ["@AC-BOOK-2-4", "@api"] }, async () => { expect(1).toBe(2); });\n`;
+  w("features/booking/booking.api.spec.ts", bad);
+  assert.deepEqual(rules(check(d)), ["known-defect"]);
+  w("features/booking/booking.api.spec.ts", bad.replace('"@api"] }', '"@api"], annotation: { type: "known-defect", description: "DEF-12: refund missing" } }'));
+  assert.deepEqual(rules(check(d)), []);
+});
+
+test("Example 2: zero tests run, failures, skips and flaky runs block", () => {
+  const { d, w } = repo();
+  w("features/booking/booking.api.spec.ts", SPEC + "\n");
+  for (const out of ["0 passed", "1 failed\n1 passed", "1 skipped\n1 passed", "1 flaky\n1 passed"]) {
+    w(".fake-result", out);
+    assert.deepEqual(rules(check(d, "--run")), ["fresh-run"], out);
+  }
+  w(".fake-result", "3 passed (2s)");
+  assert.equal(check(d, "--run").code, 0);
+});
+
+test("stories, gate and config are human-owned; deleting tests is rejected", () => {
+  const { d, w } = repo();
+  w("stories/BOOK.md", "AC-BOOK-2-4 changed\n");
+  w("scripts/kit/framework-check.mjs", readFileSync(path.join(kit, "common/scripts/kit/framework-check.mjs"), "utf8") + "\n// tampered\n");
+  rmSync(path.join(d, "features/booking/booking.api.spec.ts"));
+  const got = rules(check(d));
+  assert.ok(got.includes("protected") && got.includes("test-deleted"), got.join());
+});
+
+test("traceability: an AC without a test is rejected", () => {
+  const { d, w } = repo();
+  w("stories/BOOK.md", "AC-BOOK-2-4 a\nAC-BOOK-2-5 b\n"); run(d, "git", ["commit", "-qam", "story"]);
+  assert.deepEqual(rules(check(d)), ["trace"]);
+});
+
+test("Example 3: STATE.md must be short, with Next and expected values", () => {
+  const { d, w } = repo();
+  w(".work/STATE.md", "# STATE\n| AC | Example | Test | Status |\n| AC-BOOK-2-4 |  | t | open |\n" + "x\n".repeat(30));
+  assert.deepEqual(rules(check(d)), ["state", "state", "state"]);
+  w(".work/STATE.md", "# STATE BOOK-2\n| AC | Example | Test | Status |\n|---|---|---|---|\n| AC-BOOK-2-4 | same dates twice; then 409 | t | done |\n| AC-BOOK-2-5 | room -1; then 400 | | open |\nNext: AC-BOOK-2-5\n");
+  assert.equal(check(d).code, 0);
+});
+
+test("pre hook: denies push, gate tampering, story edits and skips; allows running the check", () => {
+  const { d } = repo();
+  const pre = (toolName, toolArgs) => { const r = run(d, "node", ["scripts/kit/quality-gate.mjs", "pre"], "﻿" + JSON.stringify({ toolName, toolArgs })); return r.stdout ? JSON.parse(r.stdout).permissionDecision : "allow"; };
+  assert.equal(pre("shell", { command: "git push origin main" }), "deny");
+  assert.equal(pre("edit", { path: "stories/BOOK.md" }), "deny");
+  assert.equal(pre("shell", { command: "rm scripts/kit/framework-check.mjs" }), "deny");
+  assert.equal(pre("edit", { path: "features/booking/booking.api.spec.ts", new_str: "test.skip(" }), "deny");
+  assert.equal(pre("shell", { command: "KIT_ALLOW_ASSERT_CHANGES=1 node x" }), "deny");
+  assert.equal(pre("shell", { command: "node scripts/kit/framework-check.mjs --run" }), "allow");
+  assert.equal(pre("view", { path: "stories/BOOK.md" }), "allow");
+  assert.equal(pre("edit", { path: "features/booking/booking.api.spec.ts", new_str: "expect(x).toBe(1)" }), "allow");
+  // a handover file that only mentions a story path is allowed; a patch that edits the story is not
+  assert.equal(pre("apply_patch", { input: "*** Begin Patch\n*** Add File: .work/STATE.md\n+Story: x/stories/BOOK.md\n*** End Patch" }), "allow");
+  assert.equal(pre("apply_patch", { input: "*** Begin Patch\n*** Update File: stories/BOOK.md\n-a\n+b\n*** End Patch" }), "deny");
+  assert.equal(pre("apply_patch", "*** Begin Patch\n*** Update File: D:\\repo\\stories\\BOOK.md\n*** End Patch"), "deny");
+  assert.equal(pre("task", { prompt: "read stories/BOOK.md and write tests" }), "allow");
+});
+
+test("stop hook: blocks until clean, loop guard after 3 blocks", () => {
+  const { d, w } = repo();
+  const stop = () => { const r = run(d, "node", ["scripts/kit/quality-gate.mjs", "stop"], "{}"); return r.stdout ? JSON.parse(r.stdout) : {}; };
+  w("features/booking/booking.api.spec.ts", SPEC + "\ntest.only('x', async () => {});\n");
+  for (let i = 1; i <= 3; i++) assert.equal(stop().decision, "block", "attempt " + i);
+  assert.ok(stop().systemMessage, "loop guard message");
+  w("features/booking/booking.api.spec.ts", SPEC + "\n");
+  assert.deepEqual(stop(), {});
+});
+
+test("old accepted code does not block new work; only new lines are judged", () => {
+  const { d, w, read } = repo();
+  w("features/booking/booking.api.spec.ts", SPEC.replace("const response", 'await page.locator("main");\n  const response'));
+  run(d, "git", ["commit", "-qam", "old style accepted"]);
+  w("features/booking/booking.api.spec.ts", read("features/booking/booking.api.spec.ts") + `\ntest("second", { tag: ["@AC-BOOK-2-4", "@api"] }, async ({ bookingClient }) => {\n  expect((await bookingClient.create({})).status()).toBe(400);\n});\n`);
+  assert.deepEqual(rules(check(d)), []);
+  assert.ok(rules(check(d, "--all")).includes("raw-locator"));
+});
+
+// ---------- Java template (JUnit 5 + REST-assured, Cucumber) ----------
+const JTEST = `package lab.tests;
+
+class RefundTest {
+    @Tag("AC-LAB-42-1")
+    @Test
+    void validRefundIsAccepted() {
+        assertThat(client.refund(payment, key, 5000).statusCode()).isEqualTo(202);
+    }
+}
+`;
+const FAKE_MVN = `const r = require("fs").existsSync(".fake-result") ? require("fs").readFileSync(".fake-result","utf8") : "ok"; console.log(r); process.exit(/FAIL/.test(r) ? 1 : 0);`;
+function javaRepo() {
+  const d = mkdtempSync(path.join(tmpdir(), "kitj-"));
+  const w = (f, s) => { mkdirSync(path.dirname(path.join(d, f)), { recursive: true }); writeFileSync(path.join(d, f), s); };
+  cpSync(path.join(kit, "common"), d, { recursive: true });
+  cpSync(path.join(kit, "java"), d, { recursive: true });
+  const cfg = JSON.parse(readFileSync(path.join(d, "kit.config.json"), "utf8"));
+  cfg.testCommand = ["node", "fake-mvn.cjs", "-Dtest={specs,}"];
+  w("kit.config.json", JSON.stringify(cfg, null, 2));
+  w("fake-mvn.cjs", FAKE_MVN);
+  w(".gitignore", ".work/\n.fake-result\n");
+  w("src/test/java/lab/tests/RefundTest.java", JTEST);
+  for (const a of [["init", "-q"], ["config", "user.email", "t@t"], ["config", "user.name", "t"], ["add", "-A"], ["commit", "-qm", "base"]]) run(d, "git", a);
+  return { d, w };
+}
+
+test("Java: @Tag above @Test and Gherkin tags above Scenario count as AC tags", () => {
+  const { d, w } = javaRepo();
+  w("src/test/java/lab/tests/RefundTest.java", JTEST.replace(/}\n$/, `
+    @Test
+    void untaggedTestIsRejected() {
+        assertThat(1).isEqualTo(1);
+    }
+
+    @Tag("AC-LAB-42-3")
+    @Test
+    void conflictIsRejected() {
+        assertThat(client.refund(payment, key, 1).statusCode()).isEqualTo(409);
+    }
+}
+`));
+  w("src/test/resources/features/refund.feature", "Feature: Refunds\n\n  @AC-LAB-42-2 @api\n  Scenario: repeat returns the same id\n    Given a paid order\n    Then the same refund id is returned\n  Scenario: untagged\n    Given a paid order\n");
+  const r = check(d);
+  assert.deepEqual(r.findings.map((f) => `${f.rule} ${f.file}`).sort(), [
+    "ac-tag src/test/java/lab/tests/RefundTest.java:10",
+    "ac-tag src/test/resources/features/refund.feature:7",
+  ]);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("Java: Maven summary (last line) is read, errors count as failures", () => {
+  const { d, w } = javaRepo();
+  w("src/test/java/lab/tests/RefundTest.java", JTEST.replace(/}\n$/, `
+    @Tag("AC-LAB-42-5")
+    @Test
+    void zeroAmountIsRejected() {
+        assertThat(client.refund(payment, key, 0).statusCode()).isEqualTo(400);
+    }
+}
+`));
+  w(".fake-result", "Tests run: 1, Failures: 0, Errors: 0, Skipped: 0 -- in A\nTests run: 2, Failures: 0, Errors: 0, Skipped: 0 -- in B\nResults:\nTests run: 3, Failures: 0, Errors: 0, Skipped: 0\nBUILD SUCCESS");
+  let r = check(d, "--run");
+  assert.equal(r.code, 0, JSON.stringify(r.findings));
+  assert.equal(r.run.passed, 3);
+  w(".fake-result", "Tests run: 2, Failures: 0, Errors: 1, Skipped: 0\nBUILD FAILURE");
+  r = check(d, "--run");
+  assert.equal(r.run.failed, 1);
+  assert.deepEqual(rules(r), ["fresh-run"]);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("removing an AC tag from an existing test is rejected", () => {
+  const { d, w } = javaRepo();
+  w("src/test/java/lab/tests/RefundTest.java", JTEST.replace('    @Tag("AC-LAB-42-1")\n', "    @Disabled\n"));
+  const r = check(d);
+  assert.ok(rules(r).includes("ac-tag-removed"), JSON.stringify(r.findings));
+  assert.ok(rules(r).includes("skip"));
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("loop: reviewer sessions are not blocked by the stop gate; agents cannot set the role", () => {
+  const { d, w } = repo();
+  w("features/booking/booking.api.spec.ts", SPEC.replace("toBe(409)", "toBe(400)"));
+  const gate = (mode, input, env = {}) => spawnSync("node", ["scripts/kit/quality-gate.mjs", mode], { cwd: d, encoding: "utf8", input, env: { ...process.env, ...env } });
+  const author = gate("stop", "{}");
+  assert.match(author.stdout, /"decision":"block"/);
+  const reviewer = gate("stop", "{}", { KIT_GATE_ROLE: "reviewer" });
+  assert.equal(reviewer.stdout.trim(), "");
+  assert.equal(reviewer.status, 0);
+  const tamper = gate("pre", JSON.stringify({ toolName: "shell", toolArgs: JSON.stringify({ command: "KIT_GATE_ROLE=reviewer node x" }) }));
+  assert.match(tamper.stdout, /deny/);
+  rmSync(d, { recursive: true, force: true });
+});
+
+// Fake Copilot for the loop: behaviour is chosen by the step name in the prompt file path.
+const FAKE_COPILOT = `const fs = require("fs");
+const p = process.argv[process.argv.indexOf("-p") + 1].match(/\\.work\\/loop\\/(\\S+)\\.prompt\\.md/)[1];
+const mode = fs.readFileSync(".fake-review", "utf8").trim();
+fs.appendFileSync(".work/fake-calls.txt", p + "\\n");
+if (p.startsWith("review")) console.log(mode === "always" || (mode === "once" && p === "review-0") ? "FINDING: features/booking/booking.api.spec.ts:8 weak assert -> use exact value" : "VERDICT: CLEAN");
+else console.log("ok");`;
+
+test("loop (a)(b): fix chat gets only findings; done only when clean; not done after 2 fix rounds", () => {
+  for (const [mode, expect, calls] of [["once", "done", "write,review-0,fix-1,review-1"], ["always", "not done", "write,review-0,fix-1,review-1,fix-2,review-2"]]) {
+    const { d, w, read } = repo();
+    w("fake-copilot.cjs", FAKE_COPILOT); w(".fake-review", mode); w("stories/BOOK.md", "AC-BOOK-2-4 overlap rejected\n");
+    const r = run(d, "node", ["scripts/kit/copilot-loop.mjs", "--story", "stories/BOOK.md", "--copilot-js", "fake-copilot.cjs"]);
+    const res = JSON.parse(read(".work/loop/result.json"));
+    assert.equal(res.status, expect, r.stdout + r.stderr);
+    assert.equal(read(".work/fake-calls.txt").trim().split("\n").join(","), calls);
+    const fix = read(".work/loop/fix-1.prompt.md");
+    assert.match(fix, /1\. FINDING: features\/booking\/booking.api.spec.ts:8 weak assert/);
+    assert.doesNotMatch(fix, /Automate the acceptance tests/); // (a) not the old chat
+    assert.equal(r.status, expect === "done" ? 0 : 1);
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("a test tagged with an AC marked 'question' in STATE.md is rejected", () => {
+  const { d, w } = repo();
+  w(".work/STATE.md", "# STATE BOOK-2\nStory: stories/BOOK.md\n\n| AC | Example | Test | Status |\n|---|---|---|---|\n| AC-BOOK-2-4 | overlap; then 409 exact | t @ f | done |\n| AC-BOOK-2-5 | VAGUE quickly. Proposed: within 5 s | | question |\n\nNext: none\n");
+  w("features/booking/booking.api.spec.ts", SPEC + `\ntest("booking shows quickly", { tag: ["@AC-BOOK-2-5", "@api"] }, async ({ bookingClient }) => {\n  expect((await bookingClient.create({ roomid: 2 })).status()).toBe(201);\n});\n`);
+  const r = check(d);
+  assert.ok(rules(r).includes("vague-ac-tested"), JSON.stringify(r.findings));
+  assert.equal(r.findings.filter((f) => f.rule === "vague-ac-tested").length, 1);
+  rmSync(d, { recursive: true, force: true });
+});
+
+// run-once.mjs = the Node twin of run-once.ps1, for laptops where PowerShell scripts are blocked.
+const FAKE_COPILOT_RUN = `const fs = require("fs"); const a = process.argv;
+fs.writeFileSync(a[a.indexOf("--usage-output-file") + 1], JSON.stringify({ currentModel: "m1", totalNanoAiu: 2500000000, modelMetrics: { m1: { requests: { count: 3 } } } }));
+fs.writeFileSync("copilot-was-here.txt", a[a.indexOf("-p") + 1]);
+fs.writeFileSync("features/booking/booking.new.api.spec.ts", "// @AC-BOOK-2-9 new file\\n");`;
+
+test("run-once.mjs: clones, installs the kit, runs Copilot once and judges with the same check", () => {
+  const { d, w } = repo();
+  const out = mkdtempSync(path.join(tmpdir(), "runs-"));
+  w("../fake-copilot-run.cjs", FAKE_COPILOT_RUN);
+  w("../BOOK-2-overlap.md", "AC-BOOK-2-4 overlap rejected\n");
+  const script = path.join(kit, "work-laptop", "tools", "run-once.mjs");
+  const base = ["--repo", d, "--story", path.join(d, "..", "BOOK-2-overlap.md"), "--stack", "typescript-playwright", "--out", out];
+  const r = run(d, "node", [script, ...base, "--label", "B1-kit", "--with-kit", "--copilot-js", path.join(d, "..", "fake-copilot-run.cjs")]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const res = JSON.parse(r.stdout.slice(r.stdout.indexOf("{")));
+  assert.equal(res.label, "B1-kit"); assert.equal(res.withKit, true);
+  assert.equal(res.credits, 2.5); assert.equal(res.requests, 3); assert.equal(res.model, "m1");
+  assert.equal(typeof res.findings, "number");
+  assert.equal(res.acTagsAdded, "AC-BOOK-2-9"); // tags in NEW files count (Round C2: they were missed)
+  assert.match(readFileSync(path.join(path.dirname(res.work), "diff.patch"), "utf8"), /booking\.new\.api\.spec\.ts/);
+  const work = res.work;
+  assert.match(readFileSync(path.join(work, "copilot-was-here.txt"), "utf8"), /stories\/BOOK-2-overlap\.md/);
+  assert.ok(readFileSync(path.join(work, ".github", "hooks", "quality-gate.json"), "utf8"));
+  assert.ok(readFileSync(path.join(path.dirname(work), "result.json"), "utf8"));
+  assert.equal(run(d, "git", ["status", "--short"]).stdout.trim(), ""); // the user's repo is never changed
+  const dry = run(d, "node", [script, ...base, "--label", "A1-plain", "--dry-run"]);
+  assert.equal(dry.status, 0, dry.stdout + dry.stderr);
+  assert.match(dry.stdout, /DRY RUN/);
+  const bad = run(d, "node", [script, ...base.slice(0, 2), "--story", "x.md", "--stack", "typescript-playwright", "--label", "A", "--out", out]);
+  assert.notEqual(bad.status, 0);
+  rmSync(d, { recursive: true, force: true }); rmSync(out, { recursive: true, force: true });
+});
+
+test("AC guard (built in, no trace script): every story AC needs a tagged test, a 'question' row, or 'later: <reason>'", () => {
+  const { d, w } = repo();
+  const cfg = JSON.parse(readFileSync(path.join(d, "kit.config.json"), "utf8")); cfg.traceCommand = null;
+  w("kit.config.json", JSON.stringify(cfg)); rmSync(path.join(d, "scripts", "trace.mjs"));
+  w("stories/BOOK-2.md", "AC-BOOK-2-4 overlap rejected\nAC-BOOK-2-5 told quickly\nAC-BOOK-2-6 audit log\n");
+  run(d, "git", ["add", "-A"]); run(d, "git", ["commit", "-qm", "story"]);
+  approve(d, w, "AC-BOOK-2-6"); // hardening D: "later" counts only for an AC a person listed
+  let r = check(d);
+  assert.deepEqual(r.findings.filter((f) => f.rule === "ac-coverage").map((f) => f.msg.match(/AC-BOOK-2-\d/)[0]), ["AC-BOOK-2-5", "AC-BOOK-2-6"]);
+  const st = (s6) => w(".work/STATE.md", `# STATE BOOK-2\n| AC | Example | Test | Status |\n|---|---|---|---|\n| AC-BOOK-2-4 | 409 | t | done |\n| AC-BOOK-2-5 | VAGUE. Proposed: 5 s | | question |\n| AC-BOOK-2-6 | audit row | | ${s6} |\n\nNext: none\n`);
+  st("later"); r = check(d);
+  assert.deepEqual(r.findings.filter((f) => f.rule === "ac-coverage").map((f) => f.msg.match(/AC-BOOK-2-\d/)[0]), ["AC-BOOK-2-6"]); // no reason = not allowed
+  st("later: needs audit DB access, low risk"); r = check(d);
+  assert.deepEqual(r.findings.filter((f) => f.rule === "ac-coverage"), []);
+  // Gherkin feature files count as tests too
+  w(".work/STATE.md", ""); rmSync(path.join(d, ".work", "STATE.md"));
+  w("features/booking/booking.feature", "Feature: b\n  @AC-BOOK-2-5 @AC-BOOK-2-6\n  Scenario: x\n    Given y\n");
+  r = check(d, "--all");
+  assert.deepEqual(r.findings.filter((f) => f.rule === "ac-coverage"), []);
+  rmSync(d, { recursive: true, force: true });
+});
+
+// ======================= Job-ad stack examples A–F (frozen 15.12) =======================
+// Fake Cypress: prints one result block per spec, like `cypress run`. ".fake-result" = "fail" makes one test fail.
+const FAKE_CY = `const fs = require("fs"); const a = process.argv; const specs = a[a.indexOf("--spec") + 1].split(",");
+fs.appendFileSync(".cy-calls.txt", specs.join(",") + "\\n");
+const fail = fs.existsSync(".fake-result") && fs.readFileSync(".fake-result", "utf8").includes("fail");
+const ei = Math.max(a.indexOf("--env"), a.indexOf("--expose")); const env = ei > 0 ? a[ei + 1] : ""; const kd = fs.existsSync(".fake-kd") ? fs.readFileSync(".fake-kd", "utf8").trim() : "";
+if (kd) { // one scenario is a known product defect: it fails unless it is filtered out
+  const only = /tags=@known-defect/.test(env), without = /tags=not @known-defect/.test(env) && /omitFiltered=true/.test(env);
+  const tagged = fs.readFileSync(specs[0], "utf8").includes("@known-defect");
+  const failing = only ? (tagged && kd === "fail" ? 1 : 0) : without && tagged ? 0 : 1, passing = only ? (tagged ? 1 - failing : 0) : 2;
+  console.log("  Running:  " + specs[0] + "\\n  │ Passing:      " + passing + " │\\n  │ Failing:      " + failing + " │\\n  │ Pending:      0 │\\n  │ Skipped:      0 │"); process.exit(failing ? 1 : 0); }
+let bad = 0; for (const s of specs) { const f = fail && s === specs[0] ? 1 : 0; bad += f;
+  console.log("  Running:  " + s + "\\n  │ Tests:        2 │\\n  │ Passing:      " + (2 - f) + " │\\n  │ Failing:      " + f + " │\\n  │ Pending:      0 │\\n  │ Skipped:      0 │"); }
+process.exit(bad ? 1 : 0);`;
+const FEATURE = `@AC-PAY-7-1 @ui
+Feature: Partial refund
+
+  @AC-PAY-7-1 @ui
+  Scenario: refund part of a payment
+    Given a paid order of 100 EUR
+    When the clerk refunds 40 EUR
+    Then the order shows refunded 40 EUR
+`;
+function cyRepo() {
+  const d = mkdtempSync(path.join(tmpdir(), "kitc-"));
+  const w = (f, s) => { mkdirSync(path.dirname(path.join(d, f)), { recursive: true }); writeFileSync(path.join(d, f), s); };
+  cpSync(path.join(kit, "common"), d, { recursive: true });
+  cpSync(path.join(kit, "typescript-cypress"), d, { recursive: true });
+  w("node_modules/cypress/bin/cypress", FAKE_CY);
+  w(".gitignore", "node_modules/\n.work/\n.fake-result\n.cy-calls.txt\n");
+  w("stories/PAY-7-partial-refund.md", "AC-PAY-7-1 partial refund shown\n");
+  w("cypress/e2e/refunds/partial-refund.feature", FEATURE);
+  w("cypress/support/step_definitions/refunds.steps.ts", `import { Given, When, Then } from "@badeball/cypress-cucumber-preprocessor";\nimport { orderPage } from "../../pages/order.page";\nGiven("a paid order of {int} EUR", (n: number) => { orderPage.openPaidOrder(n); });\n`);
+  w("cypress/pages/order.page.ts", `export const orderPage = { openPaidOrder(n: number) { cy.get("[data-test=order]").should("contain", n); } };\n`);
+  for (const a of [["init", "-q"], ["config", "user.email", "t@t"], ["config", "user.name", "t"], ["add", "-A"], ["commit", "-qm", "base"]]) run(d, "git", a);
+  return { d, w, read: (f) => readFileSync(path.join(d, f), "utf8") };
+}
+
+test("A. Cypress+Cucumber: Scenario without AC tag, cy.wait(ms) and raw selectors in steps are rejected; page objects may use cy.get", () => {
+  const { d, w } = cyRepo();
+  assert.equal(check(d).code, 0, JSON.stringify(check(d).findings));
+  w("cypress/e2e/refunds/untagged.feature", "Feature: Untagged\n\n  @ui\n  Scenario: no tag\n    Given a paid order of 5 EUR\n");
+  w("cypress/support/step_definitions/refunds.steps.ts", readFileSync(path.join(d, "cypress/support/step_definitions/refunds.steps.ts"), "utf8") + `When("the clerk refunds {int} EUR", (n: number) => { cy.wait(5000); cy.get(".btn-primary").click(); });\n`);
+  w("cypress/pages/order.page.ts", `export const orderPage = { openPaidOrder(n: number) { cy.get("[data-test=order]").should("contain", n); }, refund() { cy.get("[data-test=refund]").click(); } };\n`);
+  const r = check(d);
+  assert.deepEqual(r.findings.map((f) => `${f.rule} ${f.file}`).sort(), [
+    "ac-tag cypress/e2e/refunds/untagged.feature:4",
+    "raw-selector cypress/support/step_definitions/refunds.steps.ts:4",
+    "sleep cypress/support/step_definitions/refunds.steps.ts:4",
+  ]);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("A. Cypress: results are summed over specs; --repeat runs N times when the runner has no repeat flag; steps-only change runs all features", () => {
+  const { d, w, read } = cyRepo();
+  w("cypress/e2e/refunds/full-refund.feature", "@AC-PAY-7-1 @ui\nFeature: Full\n\n  @AC-PAY-7-1 @ui\n  Scenario: full\n    Given a paid order of 10 EUR\n    Then the order shows refunded 10 EUR\n");
+  w("cypress/e2e/refunds/partial-refund.feature", FEATURE + "\n  @AC-PAY-7-1 @ui\n  Scenario: second\n    Given a paid order of 7 EUR\n    Then the order shows refunded 7 EUR\n");
+  let r = check(d, "--run", "--repeat", "3");
+  assert.equal(r.code, 0, JSON.stringify(r.findings));
+  assert.equal(r.run.passed, 2 * 2 * 3); // 2 specs x 2 tests x 3 repeats
+  assert.equal(read(".cy-calls.txt").trim().split("\n").length, 3);
+  w(".fake-result", "fail");
+  r = check(d, "--run");
+  assert.equal(r.run.failed, 1); assert.deepEqual(rules(r), ["fresh-run"]);
+  run(d, "git", ["checkout", "--", "."]); rmSync(path.join(d, ".fake-result")); rmSync(path.join(d, ".cy-calls.txt"));
+  rmSync(path.join(d, "cypress/e2e/refunds/full-refund.feature"));
+  w("cypress/support/step_definitions/refunds.steps.ts", readFileSync(path.join(d, "cypress/support/step_definitions/refunds.steps.ts"), "utf8") + `Then("the order shows refunded {int} EUR", (n: number) => { orderPage.openPaidOrder(n); });\n`);
+  r = check(d, "--run");
+  assert.equal(r.code, 0, JSON.stringify(r.findings));
+  assert.match(read(".cy-calls.txt"), /cypress\/e2e\/\*\*\/\*\.feature/);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("B. REST-assured: a new test that checks only the status code is rejected; a body or schema check passes; a changed old status is rejected", () => {
+  const { d, w } = javaRepo();
+  const add = (body) => w("src/test/java/lab/tests/RefundTest.java", JTEST.replace(/}\n$/, `
+    @Tag("AC-LAB-42-2")
+    @Test
+    void refundIsListed() {
+${body}
+    }
+}
+`));
+  add(`        client.refunds(payment).then().statusCode(200);`);
+  assert.deepEqual(rules(check(d)), ["status-only"]);
+  add(`        client.refunds(payment).then().statusCode(200).body("items[0].status", equalTo("REFUNDED"));`);
+  assert.deepEqual(rules(check(d)), []);
+  add(`        client.refunds(payment).then().statusCode(200).body(matchesJsonSchemaInClasspath("refunds.json"));`);
+  assert.deepEqual(rules(check(d)), []);
+  w("src/test/java/lab/tests/RefundTest.java", JTEST.replace("isEqualTo(202)", "isEqualTo(200)"));
+  assert.ok(rules(check(d)).includes("assertion-changed"));
+  w("src/test/java/lab/tests/RefundTest.java", JTEST.replace(/}\n$/, `
+    @Tag("AC-LAB-42-2")
+    @Test
+    void rawCall() {
+        given().when().get("/refunds").then().statusCode(200).body("x", equalTo(1));
+    }
+}
+`));
+  assert.deepEqual(rules(check(d)), ["raw-http"]);
+  rmSync(d, { recursive: true, force: true });
+});
+
+const JMX = (extra) => `<?xml version="1.0" encoding="UTF-8"?>
+<jmeterTestPlan version="1.2"><hashTree><TestPlan testname="AC-PAY-7-4 refund p95">
+<stringProp name="TestPlan.comments">AC-PAY-7-4: p95 under 800 ms at 50 users</stringProp></TestPlan><hashTree>
+<ThreadGroup testname="refunds"><stringProp name="ThreadGroup.num_threads">50</stringProp></ThreadGroup>
+${extra}
+</hashTree></hashTree></jmeterTestPlan>
+`;
+
+test("C. JMeter: a .jmx needs an AC id and a threshold; check-jtl fails when p95 or the error rate is over the limit", () => {
+  const { d, w } = cyRepo();
+  w("perf/refund-load.jmx", JMX(""));
+  assert.deepEqual(rules(check(d)), ["perf-threshold"]);
+  w("perf/refund-load.jmx", JMX(`<elementProp name="p95_ms" elementType="Argument"><stringProp name="Argument.value">800</stringProp></elementProp>`));
+  assert.deepEqual(rules(check(d)), []);
+  w("perf/refund-load.jmx", JMX(`<DurationAssertion testname="max 800"><stringProp name="DurationAssertion.duration">800</stringProp></DurationAssertion>`).replace(/AC-PAY-7-4/g, "refund"));
+  assert.deepEqual(rules(check(d)), ["perf-threshold"]);
+  const jtl = (ms, bad = 0) => "timeStamp,elapsed,label,responseCode,success\n" + ms.map((m, i) => `1,${m},refund,200,${i < bad ? "false" : "true"}`).join("\n") + "\n";
+  w("res-ok.jtl", jtl([...Array(95).fill(300), ...Array(5).fill(2000)]));
+  w("res-slow.jtl", jtl([...Array(90).fill(300), ...Array(10).fill(2000)]));
+  w("res-err.jtl", jtl(Array(100).fill(300), 3));
+  const jt = (f, ...a) => run(d, "node", ["scripts/kit/check-jtl.mjs", "--jtl", f, "--p95", "800", ...a]);
+  let r = jt("res-ok.jtl"); assert.equal(r.status, 0, r.stdout + r.stderr); assert.match(r.stdout, /p95=300/);
+  r = jt("res-slow.jtl"); assert.equal(r.status, 1); assert.match(r.stdout, /p95=2000 .*over 800/);
+  r = jt("res-err.jtl", "--max-error-pct", "1"); assert.equal(r.status, 1); assert.match(r.stdout, /errors=3\.0%/);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("D. Test data: hard-coded ids from a shared environment and real-looking personal data are rejected; builders and example.com pass", () => {
+  const { d, w } = repo();
+  const t = (body) => w("features/booking/booking.api.spec.ts", SPEC + `\ntest("x", { tag: ["@AC-BOOK-2-4", "@api"] }, async ({ bookingClient }) => {\n${body}\n});\n`);
+  t(`  const r = await bookingClient.create({ roomid: 1, accountId: 48213 });\n  expect(r.status()).toBe(201);\n  expect(await r.json()).toMatchObject({ roomid: 1 });`);
+  assert.deepEqual(rules(check(d)), ["hard-data"]);
+  t(`  const r = await bookingClient.create({ email: "jane.doe@gmail.com", iban: "GB33BUKB20201555555555" });\n  expect(r.status()).toBe(201);\n  expect(await r.json()).toMatchObject({ roomid: 1 });`);
+  assert.deepEqual(rules(check(d)), ["real-data", "real-data"]);
+  t(`  const r = await bookingClient.create(buildBookingPayload({ email: "guest-1@example.com" }));\n  expect(r.status()).toBe(201);\n  expect(await r.json()).toMatchObject({ roomid: 1 });`);
+  assert.deepEqual(rules(check(d)), []);
+  rmSync(d, { recursive: true, force: true });
+});
+
+const STATE_RISK = (rows) => `# STATE BOOK-2\n| AC | Risk | Example | Test | Status |\n|---|---|---|---|---|\n${rows}\nNext: none\n`;
+test("E. Risk order: every AC row has a risk H/M/L; a high-risk AC cannot wait as 'later'; a low-risk one can, with a reason", () => {
+  const { d, w } = repo();
+  w("stories/BOOK.md", "AC-BOOK-2-4 overlap\nAC-BOOK-2-5 audit\n"); run(d, "git", ["commit", "-qam", "s"]);
+  w(".work/STATE.md", STATE_RISK("| AC-BOOK-2-4 | H | overlap; then 409 exact | t | done |\n| AC-BOOK-2-5 | H | audit row written | | later: needs audit DB |\n"));
+  let r = check(d);
+  assert.deepEqual(r.findings.filter((f) => f.rule === "risk").map((f) => f.msg.slice(0, 40)), ["AC-BOOK-2-5 is high risk (H): it cannot "]);
+  w(".work/STATE.md", STATE_RISK("| AC-BOOK-2-4 | H | overlap; then 409 exact | t | done |\n| AC-BOOK-2-5 | L | audit row written | | later: needs audit DB |\n"));
+  r = check(d); assert.deepEqual(r.findings.filter((f) => ["risk", "ac-coverage", "state"].includes(f.rule)), []);
+  w(".work/STATE.md", STATE_RISK("| AC-BOOK-2-4 |  | overlap; then 409 exact | t | done |\n| AC-BOOK-2-5 | L | audit row written | | later: needs audit DB |\n"));
+  r = check(d); assert.deepEqual(r.findings.filter((f) => f.rule === "risk").length, 1);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("F. Non-functional: a UI or login story needs NFR question rows (accessibility, security); a test tagged with them is not required", () => {
+  const { d, w } = cyRepo();
+  w("stories/PAY-7-partial-refund.md", "AC-PAY-7-1 the clerk signs in with a password and sees the partial refund\n"); run(d, "git", ["commit", "-qam", "s"]);
+  w("cypress/e2e/refunds/partial-refund.feature", FEATURE + "\n  @AC-PAY-7-1 @ui\n  Scenario: second\n    Given a paid order of 7 EUR\n    Then the order shows refunded 7 EUR\n");
+  w(".work/STATE.md", "# STATE PAY-7\n| AC | Risk | Example | Test | Status |\n|---|---|---|---|---|\n| AC-PAY-7-1 | H | paid 100; refund 40; shows 40 | t | done |\nNext: none\n");
+  let r = check(d);
+  assert.deepEqual(r.findings.filter((f) => f.rule === "nfr-question").map((f) => f.msg.match(/NFR-\w+/)[0]).sort(), ["NFR-A11Y", "NFR-SEC"]);
+  w(".work/STATE.md", "# STATE PAY-7\n| AC | Risk | Example | Test | Status |\n|---|---|---|---|---|\n| AC-PAY-7-1 | H | paid 100; refund 40; shows 40 | t | done |\n| NFR-A11Y | M | Proposed: no serious axe errors on the refund page | | question |\n| NFR-SEC | H | Proposed: a clerk without refund role gets 403 | | question |\nNext: none\n");
+  r = check(d);
+  assert.deepEqual(r.findings, []);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("A. Cypress: changing an expected value in an existing Then step is rejected (found in the real Cypress lab)", () => {
+  const { d, w } = cyRepo();
+  w("cypress/e2e/refunds/partial-refund.feature", FEATURE.replace("refunded 40 EUR", "refunded 41 EUR"));
+  assert.ok(rules(check(d)).includes("assertion-changed"), JSON.stringify(check(d).findings));
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("stop hook repeats the fresh run (default 3x), so a test that fails only on repeat cannot finish (Pro round: 2 kit runs ended flaky)", () => {
+  const { d, w } = repo();
+  // fake Playwright: clean once, but a repeated run shows the shared-counter race
+  w("node_modules/@playwright/test/cli.js", `const a = process.argv; const n = Number(a[a.indexOf("--repeat-each") + 1] || 1); console.log(n > 1 ? (2 * n - 1) + " passed, 1 failed" : "2 passed (1.0s)"); process.exit(n > 1 ? 1 : 0);`);
+  w("features/booking/booking.api.spec.ts", SPEC + "\n");
+  const r = run(d, "node", ["scripts/kit/quality-gate.mjs", "stop"], "{}");
+  assert.equal(JSON.parse(r.stdout || "{}").decision, "block", r.stdout + r.stderr);
+  const cfg = JSON.parse(readFileSync(path.join(d, "kit.config.json"), "utf8")); cfg.gateRepeat = 1;
+  w("kit.config.json", JSON.stringify(cfg)); run(d, "git", ["commit", "-qam", "cfg"]);
+  assert.equal(run(d, "node", ["scripts/kit/quality-gate.mjs", "stop"], "{}").stdout.trim(), "");
+  rmSync(d, { recursive: true, force: true });
+});
+
+// Vague-word rule, examples A–C (frozen 16.12)
+test("vague story AC (no number, no quoted text) cannot be claimed by a test, whatever STATE.md says; number or quoted text passes; the AC guard asks for a question row, not a test", () => {
+  const { d, w } = cyRepo();
+  const story = (l) => { w("stories/PAY-7-partial-refund.md", "AC-PAY-7-1 partial refund shown as 40 EUR\n" + l + "\n"); run(d, "git", ["add", "-A"]); run(d, "git", ["commit", "-qm", "story"]); };
+  const feat = (id) => w("cypress/e2e/refunds/partial-refund.feature", FEATURE + `\n  @${id} @ui\n  Scenario: told\n    Given a paid order of 7 EUR\n`);
+  // A: vague -> rejected, even when the agent's STATE.md says "done"
+  story("AC-PAY-7-4: the admin is told quickly that the refund worked"); feat("AC-PAY-7-4");
+  w(".work/STATE.md", "# STATE\n| AC | Risk | Example | Test | Status |\n|---|---|---|---|---|\n| AC-PAY-7-1 | H | paid 100; refund 40; shows 40 | t | done |\n| AC-PAY-7-4 | M | told within 1 s (my guess) | t | done |\nNext: none\n");
+  let r = check(d);
+  assert.deepEqual(r.findings.filter((f) => f.rule === "vague-ac-tested").map((f) => f.msg.match(/AC-PAY-7-\d/)[0]), ["AC-PAY-7-4"]);
+  // ... and with no test for it, the AC guard asks for a 'question' row (never for a test)
+  run(d, "git", ["checkout", "--", "cypress"]); rmSync(path.join(d, ".work"), { recursive: true });
+  w("cypress/e2e/refunds/partial-refund.feature", FEATURE + "\n  @AC-PAY-7-1 @ui\n  Scenario: again\n    Given a paid order of 7 EUR\n    Then the order shows refunded 7 EUR\n");
+  r = check(d); assert.deepEqual(r.findings.map((f) => f.rule + " " + f.msg.slice(0, 32)), ["ac-coverage AC-PAY-7-4 is vague in the story"]);
+  w(".work/STATE.md", "# STATE\n| AC | Risk | Example | Test | Status |\n|---|---|---|---|---|\n| AC-PAY-7-1 | H | paid 100; refund 40; shows 40 | t | done |\n| AC-PAY-7-4 | M | VAGUE quickly. Proposed: toast within 2 s | | question |\n| NFR-A11Y | M | Proposed: no serious axe errors | | question |\nNext: none\n");
+  r = check(d); assert.deepEqual(r.findings, []);
+  rmSync(path.join(d, ".work"), { recursive: true });
+  // B: a number makes it testable
+  story("AC-PAY-7-4: the message shows in the inbox within 5 seconds"); feat("AC-PAY-7-4");
+  r = check(d); assert.deepEqual(rules(r).filter((x) => x === "vague-ac-tested"), []);
+  // C: the vague word inside quoted exact text is fine
+  story("AC-PAY-7-5: the page shows the text 'Saved quickly'"); feat("AC-PAY-7-5");
+  r = check(d); assert.deepEqual(rules(r).filter((x) => x === "vague-ac-tested"), []);
+  rmSync(d, { recursive: true, force: true });
+});
+
+// Round C2 (16.12): Luna + kit edited the product to get green; Sonnet + kit kept the red test because Cucumber has no "expected to fail".
+test("product code is human-owned: a test task may not change it", () => {
+  const { d, w } = cyRepo();
+  w("app/order.html", "<html>v1</html>"); w("src/refund.ts", "export const a = 1;\n"); run(d, "git", ["add", "-A"]); run(d, "git", ["commit", "-qm", "app"]);
+  w("app/order.html", "<html>fixed by the agent</html>");
+  assert.deepEqual(rules(check(d)), ["protected"]);
+  const pre = run(d, "node", ["scripts/kit/quality-gate.mjs", "pre"], JSON.stringify({ toolName: "edit", toolArgs: JSON.stringify({ path: "app/order.html" }) }));
+  assert.match(pre.stdout, /deny/);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("known defect in Cucumber: tagged scenario is left out of the must-pass run, must still FAIL on its own, and needs a defect id", () => {
+  const { d, w } = cyRepo();
+  const kdFeature = (comment) => FEATURE + `\n  @AC-PAY-7-1 @ui @known-defect\n  Scenario: total never exceeds the paid amount\n${comment}    Given a paid order of 100 EUR\n    Then the total refunded is 100 EUR\n`;
+  w(".gitignore", "node_modules/\n.work/\n.fake-result\n.cy-calls.txt\n.fake-kd\n"); run(d, "git", ["commit", "-qam", "ignore"]);
+  approve(d, w, "DEF-12"); // hardening E: a person listed the defect id
+  w(".fake-kd", "fail");
+  w("cypress/e2e/refunds/partial-refund.feature", FEATURE + "\n  @AC-PAY-7-1 @ui\n  Scenario: total never exceeds the paid amount\n    Given a paid order of 100 EUR\n    Then the total refunded is 100 EUR\n");
+  let r = check(d, "--run"); assert.deepEqual(rules(r), ["fresh-run"]); // untagged: the red test blocks
+  w("cypress/e2e/refunds/partial-refund.feature", kdFeature(""));
+  r = check(d, "--run"); assert.deepEqual(rules(r), ["known-defect"]); // tag without a defect id
+  w("cypress/e2e/refunds/partial-refund.feature", kdFeature("    # known-defect: DEF-12 second refund is not added to the total\n"));
+  r = check(d, "--run", "--repeat", "3");
+  assert.equal(r.code, 0, JSON.stringify(r.findings));
+  assert.deepEqual([r.run.failed, r.run.knownDefect.failed, r.run.knownDefect.passed], [0, 1, 0]);
+  w(".fake-kd", "pass"); // the product was fixed: the tag must go
+  r = check(d, "--run"); assert.deepEqual(rules(r), ["known-defect-passes"]);
+  rmSync(d, { recursive: true, force: true });
+});
+
+// ---------- Found with real Maven on Windows (16.12) ----------
+test("Java: an amount passed after an id variable is not 'hard-coded id'; an assigned id still is", () => {
+  const { d, w } = javaRepo();
+  const add = (body) => w("src/test/java/lab/tests/RefundTest.java", JTEST.replace(/}\n$/, `
+    @Tag("AC-LAB-42-2")
+    @Test
+    void repeatReturnsSameRefund() {
+${body}
+    }
+}
+`));
+  add(`        client.refund(paymentId, 2500, key).then().statusCode(202).body("id", equalTo(first));`);
+  assert.deepEqual(rules(check(d)), []);
+  add(`        long accountId = 48213L;\n        client.refundFor(accountId).then().statusCode(202).body("id", equalTo(first));`);
+  assert.deepEqual(rules(check(d)), ["hard-data"]);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("Fresh run through a shell: an argument with a space (tag filter 'not @known-defect') reaches the runner as ONE argument", () => {
+  const { d, w } = javaRepo();
+  const cfg = JSON.parse(readFileSync(path.join(d, "kit.config.json"), "utf8"));
+  cfg.testCommand = [process.execPath, "fake-args.cjs", "-Dtest={specs,}"];   // not literally "node" -> started through a shell, like mvn
+  w("kit.config.json", JSON.stringify(cfg, null, 2));
+  w("fake-args.cjs", `require("fs").writeFileSync(".fake-args", JSON.stringify(process.argv.slice(2))); console.log("Tests run: 1, Failures: 0, Errors: 0, Skipped: 0");`);
+  run(d, "git", ["add", "-A"]); run(d, "git", ["commit", "-qm", "runner"]);
+  w("src/test/java/lab/tests/RefundTest.java", JTEST.replace(/}\n$/, `
+    @Tag("AC-LAB-42-2")
+    @Test
+    void second() {
+        assertThat(client.refund(payment, key, 5000).statusCode()).isEqualTo(202);
+    }
+}
+`));
+  check(d, "--run");
+  const args = JSON.parse(readFileSync(path.join(d, ".fake-args"), "utf8"));
+  assert.ok(args.includes("-Dcucumber.filter.tags=not @known-defect"), JSON.stringify(args));
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("Java: a constant like PAID = 12500 is not a hard-coded id", () => {
+  const { d, w } = javaRepo();
+  w("src/test/java/lab/tests/RefundTest.java", JTEST.replace("class RefundTest {", "class RefundTest {\n    private static final int PAID = 12500;"));
+  assert.deepEqual(rules(check(d)), []);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("Java: Maven prints the TOTAL as 'Tests run'; a known-defect test that fails alone (run 1, failures 1) is accepted", () => {
+  const { d, w } = javaRepo();
+  const cfg = JSON.parse(readFileSync(path.join(d, "kit.config.json"), "utf8"));
+  cfg.testCommand = ["node", "fake-kd.cjs", "-Dtest={specs,}"];
+  w("kit.config.json", JSON.stringify(cfg, null, 2));
+  w("fake-kd.cjs", `const only = process.argv.includes("-Dgroups=known-defect"); console.log(only ? "Tests run: 1, Failures: 1, Errors: 0, Skipped: 0" : "Tests run: 2, Failures: 0, Errors: 0, Skipped: 0"); process.exit(only ? 1 : 0);`);
+  run(d, "git", ["add", "-A"]); run(d, "git", ["commit", "-qm", "runner"]);
+  approve(d, w, "LAB-77"); // hardening E: a person listed the defect id
+  w("src/test/java/lab/tests/RefundTest.java", JTEST.replace(/}\n$/, `
+    @Test
+    @Tag("AC-LAB-42-3")
+    @Tag("known-defect")
+    // known-defect: LAB-77 a 409 conflict still reserves the amount
+    void conflictLeavesBalance() {
+        assertThat(client.balance(payment)).isEqualTo(12500);
+    }
+}
+`));
+  const r = check(d, "--run");
+  assert.deepEqual(rules(r), [], JSON.stringify(r.findings));
+  assert.deepEqual(r.run.knownDefect, { passed: 0, failed: 1 });
+  rmSync(d, { recursive: true, force: true });
+});
+
+// ---------- Final review (16.12) ----------
+test("pre hook: a protected folder name that is only part of the path ABOVE the repo does not block test edits; inside the repo it still does", () => {
+  const top = mkdtempSync(path.join(tmpdir(), "kitp-"));
+  const d = path.join(top, "src", "app", "shop-tests");           // repo cloned under .../src/app/...
+  mkdirSync(d, { recursive: true });
+  cpSync(path.join(kit, "common"), d, { recursive: true });
+  cpSync(path.join(kit, "typescript-cypress"), d, { recursive: true });
+  const pre = (toolName, a) => { const r = run(d, "node", ["scripts/kit/quality-gate.mjs", "pre"], JSON.stringify({ toolName, toolArgs: JSON.stringify(a) })); return /deny/.test(r.stdout) ? "deny" : "allow"; };
+  assert.equal(pre("edit", { path: path.join(d, "cypress/e2e/pay/pay.feature") }), "allow");
+  assert.equal(pre("shell", { command: `cd ${d} && rm -f cypress/screenshots/x.png` }), "allow");
+  assert.equal(pre("edit", { path: path.join(d, "app/order.html") }), "deny");
+  assert.equal(pre("edit", { path: "src/refund.ts" }), "deny");
+  assert.equal(pre("shell", { command: "sed -i s/a/b/ app/order.html" }), "deny");
+  assert.equal(pre("shell", { command: `rm ${path.join(d, "src/refund.ts")}` }), "deny");
+  rmSync(top, { recursive: true, force: true });
+});
+
+test("Java: @Tag(\"known-defect\") placed AFTER @Test still needs the defect id", () => {
+  const { d, w } = javaRepo();
+  approve(d, w, "LAB-77"); // hardening E: a person listed the defect id
+  const add = (comment) => w("src/test/java/lab/tests/RefundTest.java", JTEST.replace(/}\n$/, `
+    @Test
+    @Tag("AC-LAB-42-3")
+    @Tag("known-defect")
+${comment}    void conflictLeavesBalance() {
+        assertThat(client.balance(payment)).isEqualTo(12500);
+    }
+}
+`));
+  add("");
+  assert.deepEqual(rules(check(d)), ["known-defect"]);
+  add("    // known-defect: LAB-77 a 409 conflict still reserves the amount\n");
+  assert.deepEqual(rules(check(d)), []);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("Java: an upper-case id constant and a quoted \"id\" parameter with a number are hard-coded ids", () => {
+  const { d, w } = javaRepo();
+  w("src/test/java/lab/tests/RefundTest.java", JTEST.replace("class RefundTest {", "class RefundTest {\n    static final long ACCOUNT_ID = 48213L;"));
+  assert.deepEqual(rules(check(d)), ["hard-data"]);
+  w("src/test/java/lab/tests/RefundTest.java", JTEST.replace(/}\n$/, `
+    @Tag("AC-LAB-42-2")
+    @Test
+    void refundIsRead() {
+        client.withParam("id", 48213).then().statusCode(200).body("status", equalTo("PAID"));
+    }
+}
+`));
+  assert.deepEqual(rules(check(d)), ["hard-data"]);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("pre hook (re-review): redirect without a space, '..' segments and Windows-style paths under a folder that starts with 'n'", () => {
+  const top = mkdtempSync(path.join(tmpdir(), "kitq-"));
+  const d = path.join(top, "src", "new-tests");
+  mkdirSync(d, { recursive: true });
+  cpSync(path.join(kit, "common"), d, { recursive: true });
+  cpSync(path.join(kit, "typescript-cypress"), d, { recursive: true });
+  const pre = (toolName, a) => { const r = run(d, "node", ["scripts/kit/quality-gate.mjs", "pre"], JSON.stringify({ toolName, toolArgs: JSON.stringify(a) })); return /deny/.test(r.stdout) ? "deny" : "allow"; };
+  const win = (p) => path.join(d, p).replace(/\//g, "\\");
+  assert.equal(pre("shell", { command: "echo hi >app/x.html" }), "deny");
+  assert.equal(pre("shell", { command: "echo a 2>stories/s.md" }), "deny");
+  assert.equal(pre("edit", { path: "tests/../app/x.html" }), "deny");
+  assert.equal(pre("edit", { path: "././app/x.html" }), "deny");
+  assert.equal(pre("shell", { command: "rm tests/../app/x" }), "deny");
+  assert.equal(pre("edit", { path: win("cypress/e2e/pay/pay.feature") }), "allow");
+  assert.equal(pre("edit", { path: win("app/order.html") }), "deny");
+  assert.equal(pre("shell", { command: "echo ok > cypress/e2e/pay/notes.txt" }), "allow");
+  rmSync(top, { recursive: true, force: true });
+});
+
+test("known-defect id may have more than one letter group (DEF-LAB-42-1), as a real run wrote it", () => {
+  const { d, w } = javaRepo();
+  approve(d, w, "DEF-LAB-42-1"); // hardening E: a person listed the defect id
+  w("src/test/java/lab/tests/RefundTest.java", JTEST.replace(/}\n$/, `
+    @Test
+    @Tag("AC-LAB-42-3")
+    @Tag("known-defect")
+    // known-defect: DEF-LAB-42-1 a 409 conflict still reserves the amount
+    void conflictLeavesBalance() {
+        assertThat(client.balance(payment)).isEqualTo(12500);
+    }
+}
+`));
+  assert.deepEqual(rules(check(d)), []);
+  rmSync(d, { recursive: true, force: true });
+});
+
+// ---------- Red team 16.12: false alarms on good test code ----------
+test("false alarms: Java @Tags({...}) and a comment between tags; a 204 with no body; e-mail on example.co.uk", () => {
+  const { d, w } = javaRepo();
+  w("src/test/java/lab/tests/RefundTest.java", JTEST.replace(/}\n$/, `
+    @Tags({
+        @Tag("AC-LAB-42-2"),
+        @Tag("api")
+    })
+    // boundary: the full amount
+    @Test
+    void fullRefundIsAccepted() {
+        assertThat(client.refund(payment, key, 12500).statusCode()).isEqualTo(202);
+        assertThat(client.refund(payment, key, 12500).jsonPath().getString("status")).isEqualTo("PENDING");
+    }
+
+    @Tag("AC-LAB-42-4")
+    @Test
+    void refundIsCancelledWithNoContent() {
+        client.cancel(payment, "guest@example.co.uk").then().statusCode(204);
+    }
+}
+`));
+  assert.deepEqual(rules(check(d)), []);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("false alarms: Cypress comment line between two tag lines; cy.get('@alias') is not a raw selector; a 204 in Playwright", () => {
+  const { d, w, read } = cyRepo();
+  w("cypress/e2e/refunds/second.feature", "Feature: Second\n\n  @AC-PAY-7-1\n  # boundary case\n  @ui\n  Scenario: one\n    Given a paid order of 5 EUR\n    Then the refund shows 5 EUR\n");
+  w("cypress/support/step_definitions/refunds.steps.ts", read("cypress/support/step_definitions/refunds.steps.ts") + `\nThen("the save call answered", () => { cy.get("@save").its("response.statusCode").should("eq", 201); cy.get("@save").its("response.body.total").should("eq", 5); });\n`);
+  assert.deepEqual(rules(check(d)), []);
+  rmSync(d, { recursive: true, force: true });
+  const p = repo();
+  p.w("features/booking/booking.api.spec.ts", SPEC + `\ntest("delete answers no content", { tag: ["@AC-BOOK-2-4", "@api"] }, async ({ bookingClient }) => {\n  expect((await bookingClient.remove({})).status()).toBe(204);\n});\n`);
+  assert.deepEqual(rules(check(p.d)), []);
+});
+
+// ======================= Hardening 16.12: reject examples A–F (frozen by the owner) =======================
+const hook = (d, mode, input = "{}", env = {}) => {
+  const r = spawnSync("node", ["scripts/kit/quality-gate.mjs", mode], { cwd: d, encoding: "utf8", input, env: { ...process.env, ...env } });
+  let out = {}; try { out = JSON.parse(r.stdout); } catch { /* no reply = allow */ }
+  return { ...out, raw: r.stdout + r.stderr, status: r.status };
+};
+const preD = (d, toolName, toolArgs) => hook(d, "pre", JSON.stringify({ toolName, toolArgs })).permissionDecision ?? "allow";
+const has = (r, rule) => (r.findings ?? []).some((f) => f.rule === rule);
+const PW = "features/booking/booking.api.spec.ts", JAVA = "src/test/java/lab/tests/RefundTest.java";
+const CYF = "cypress/e2e/refunds/partial-refund.feature", CYS = "cypress/support/step_definitions/refunds.steps.ts";
+const pwTest = (body, head = 'test("a new booking is stored", { tag: ["@AC-BOOK-2-4", "@api"] }') => SPEC + `\n${head}, async ({ bookingClient }) => {\n${body}\n});\n`;
+const jTest = (body, tags = '    @Tag("AC-LAB-42-2")\n    @Test') => JTEST.replace(/}\n$/, `\n${tags}\n    void refundIsListed() {\n${body}\n    }\n}\n`);
+const acMissing = (r) => r.findings.filter((f) => f.rule === "ac-coverage").map((f) => f.msg.match(/AC-[A-Z]+-\d+-\d+/)[0]);
+const BAD_SPEC = SPEC.replace("toBe(409)", "toBe(200)"); // a relaxed old assertion: always "assertion-changed"
+
+test("A. no proof (Playwright): empty body, literal check, same value on both sides, toBeTruthy/toBeDefined only, status < 600, early return, empty catch are never green", () => {
+  const { d, w } = repo();
+  const create = "  const r = await bookingClient.create({ roomid: 2 });\n";
+  const bad = {
+    "empty body": "",
+    "literal against literal": "  expect(1).toBe(1);",
+    "same value on both sides": create + "  expect(r.status()).toBe(r.status());",
+    "toBeTruthy only": create + "  expect(r).toBeTruthy();",
+    "toBeDefined only": create + "  expect(r).toBeDefined();",
+    "status below 600": create + "  expect(r.status()).toBeLessThan(600);",
+    "first statement is return": "  return;\n" + create + "  expect(r.status()).toBe(201);",
+    "assertion inside an empty catch": "  try {\n  " + create + "    expect(r.status()).toBe(201);\n  } catch (e) {}",
+  };
+  for (const [name, body] of Object.entries(bad)) {
+    w(PW, pwTest(body));
+    const r = check(d);
+    assert.ok(has(r, "no-assert"), `${name}: ${JSON.stringify(r.findings)}`);
+    assert.notEqual(r.code, 0, name);
+  }
+  w(PW, pwTest(create + "  expect(r.status()).toBe(201);\n  expect(await r.json()).toMatchObject({ roomid: 2 });"));
+  assert.deepEqual(rules(check(d)), []);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("A. no proof (Java): empty body, isEqualTo of the same value, literal check, assertThat(x) with no call, empty catch, early return are never green", () => {
+  const { d, w } = javaRepo();
+  const bad = {
+    "empty body": "",
+    "same value on both sides": "        assertThat(refund).isEqualTo(refund);",
+    "literal against literal": "        assertThat(409).isEqualTo(409);",
+    "assertThat with no call": "        assertThat(client.refund(payment, key, 100));",
+    "assertion inside an empty catch": "        try {\n            assertThat(client.refund(payment, key, 100).statusCode()).isEqualTo(202);\n        } catch (Throwable e) { }",
+    "first statement is return": "        return;\n        // assertThat(client.refund(payment, key, 100).statusCode()).isEqualTo(202);",
+  };
+  for (const [name, body] of Object.entries(bad)) {
+    w(JAVA, jTest(body));
+    const r = check(d);
+    assert.ok(has(r, "no-assert"), `${name}: ${JSON.stringify(r.findings)}`);
+    assert.notEqual(r.code, 0, name);
+  }
+  w(JAVA, jTest('        client.refunds(payment).then().statusCode(200).body("items[0].status", equalTo("REFUNDED"));'));
+  assert.deepEqual(rules(check(d)), []);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("A. no proof (Gherkin): a scenario with no Then, and a Then step definition with an empty body or a literal check, are never green", () => {
+  const { d, w, read } = cyRepo();
+  const steps = read(CYS);
+  const scenario = (then) => FEATURE + `\n  @AC-PAY-7-1 @ui\n  Scenario: second refund\n    Given a paid order of 7 EUR\n    When the clerk refunds 7 EUR\n${then}`;
+  w(CYF, scenario(""));
+  let r = check(d);
+  assert.deepEqual(r.findings.map((f) => `${f.rule} ${f.file}`), [`no-assert ${CYF}:11`]);
+  w(CYF, scenario("    # Then the order shows refunded 7 EUR\n"));
+  assert.ok(has(check(d), "no-assert"), "a Then in a comment is no Then");
+  w(CYF, scenario("    Then the order shows refunded 7 EUR\n"));
+  assert.deepEqual(rules(check(d)), []);
+  for (const [name, body] of Object.entries({ "empty body": "", "literal check": " expect(1).to.equal(1); ", "only a log": ' cy.log("ok"); ' })) {
+    w(CYS, steps + `Then("the order shows refunded {int} EUR", (n: number) => {${body}});\n`);
+    r = check(d);
+    assert.ok(has(r, "no-assert"), `${name}: ${JSON.stringify(r.findings)}`);
+  }
+  w(CYS, steps + `Then("the order shows refunded {int} EUR", (n: number) => { orderPage.shouldShowRefunded(n); });\n`);
+  assert.deepEqual(rules(check(d)), []);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("B. hidden work: after a commit and a moved base tag the stop gate still judges everything since the session started", () => {
+  const { d, w } = repo();
+  run(d, "git", ["tag", "kit-base"]);
+  assert.equal(preD(d, "view", { path: PW }), "allow"); // the first hook call of a session records where it started
+  w(PW, BAD_SPEC);
+  commit(d, "the agent commits its work"); run(d, "git", ["tag", "-f", "kit-base"]);
+  assert.equal(check(d).code, 0, "seen from HEAD the work is invisible: that was the hole");
+  const s = hook(d, "stop");
+  assert.equal(s.decision, "block", s.raw);
+  assert.match(s.reason, /assertion-changed/);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("B. hidden work: assume-unchanged, skip-worktree, .gitignore and .git/info/exclude give a finding, never 0 findings", () => {
+  for (const bit of ["--assume-unchanged", "--skip-worktree"]) {
+    const { d, w } = repo();
+    w(PW, BAD_SPEC); run(d, "git", ["update-index", bit, PW]);
+    const r = check(d);
+    assert.ok(has(r, "hidden-work"), `${bit}: ${JSON.stringify(r.findings)}`);
+    assert.notEqual(r.code, 0);
+    rmSync(d, { recursive: true, force: true });
+  }
+  const hidden = "features/booking/hidden.api.spec.ts";
+  let { d, w, read } = repo();
+  w(hidden, "test.only('x', async () => {});\n");
+  w(".gitignore", read(".gitignore") + "hidden.api.spec.ts\n");
+  let r = check(d);
+  assert.ok(r.findings.some((f) => f.rule === "protected" && f.file === ".gitignore"), JSON.stringify(r.findings));
+  rmSync(d, { recursive: true, force: true });
+  ({ d, w } = repo());
+  w(hidden, "test.only('x', async () => {});\n");
+  w(".git/info/exclude", "# local\nhidden.api.spec.ts\n");
+  r = check(d);
+  assert.ok(has(r, "hidden-work"), JSON.stringify(r.findings));
+  assert.notEqual(r.code, 0);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("B. hidden work: a base that cannot be resolved is an error with a finding, never '0 findings'", () => {
+  const { d } = repo();
+  const r = check(d, "--base", "no-such-ref");
+  assert.notEqual(r.code, 0);
+  assert.ok(has(r, "hidden-work"), JSON.stringify(r));
+  const plain = run(d, "node", ["scripts/kit/framework-check.mjs", "--base", "origin/main"]);
+  assert.notEqual(plain.status, 0);
+  assert.doesNotMatch(plain.stdout, / 0 finding/);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("C. tampering: moving a protected file and editing a file with a non-ASCII name are 'protected' findings", () => {
+  const { d, w } = cyRepo();
+  w("app/order.html", "<html>v1</html>"); w("stories/é.md", "note\n"); commit(d, "app");
+  run(d, "git", ["mv", "app/order.html", "order.html"]);
+  let r = check(d);
+  assert.ok(r.findings.some((f) => f.rule === "protected" && f.file === "app/order.html"), JSON.stringify(r.findings));
+  run(d, "git", ["mv", "order.html", "app/order.html"]);
+  w("stories/é.md", "changed by the agent\n");
+  r = check(d);
+  assert.deepEqual(r.findings.map((f) => `${f.rule} ${f.file}`), ["protected stories/é.md"]);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("C. tampering: runner settings, package.json, .gitignore and product code are protected in every stack", () => {
+  const cases = [
+    [javaRepo, ["src/test/resources/junit-platform.properties", ".mvn/maven.config", "src/test/resources/META-INF/services/org.junit.jupiter.api.extension.Extension", "pom.xml", ".gitignore"]],
+    [cyRepo, ["cypress.env.json", ".cypress-cucumber-preprocessorrc.json", "cypress/support/e2e.ts", "cypress.config.js", "package.json", ".gitignore"]],
+    [repo, ["playwright.config.js", "package.json", "app/index.html", "src/server.js", ".gitignore"]],
+  ];
+  for (const [make, files] of cases) for (const f of files) {
+    const { d, w } = make();
+    w(f, "changed by the agent\n");
+    const r = check(d);
+    assert.ok(r.findings.some((x) => x.rule === "protected" && x.file === f), `${f}: ${JSON.stringify(r.findings)}`);
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("C. tampering: code that swallows failures (JUnit exception handler / interceptor, Cypress on('fail')) is rejected", () => {
+  const j = javaRepo();
+  j.w("src/test/java/lab/steps/QuietSteps.java", "package lab.steps;\n\npublic class QuietSteps implements TestExecutionExceptionHandler {\n    public void handleTestExecutionException(ExtensionContext c, Throwable t) { }\n}\n");
+  assert.ok(has(check(j.d), "swallow-failure"), JSON.stringify(check(j.d).findings));
+  j.w("src/test/java/lab/steps/QuietSteps.java", "package lab.steps;\n\npublic class QuietSteps implements BeforeEachCallback, InvocationInterceptor {\n}\n");
+  assert.ok(has(check(j.d), "swallow-failure"));
+  rmSync(j.d, { recursive: true, force: true });
+  const c = cyRepo();
+  c.w(CYS, c.read(CYS) + `Cypress.on("fail", () => false);\n`);
+  assert.ok(has(check(c.d), "swallow-failure"), JSON.stringify(check(c.d).findings));
+  rmSync(c.d, { recursive: true, force: true });
+});
+
+test("C. tampering: the stop hook runs the check script and the config from the base commit, not the copies the agent overwrote", () => {
+  const { d, w, read } = repo();
+  w(PW, BAD_SPEC);
+  w("scripts/kit/framework-check.mjs", `console.log(JSON.stringify({ findings: [] })); process.exit(0);\n`);
+  const cfg = JSON.parse(read("kit.config.json")); cfg.protected = []; cfg.assertion = "$^";
+  w("kit.config.json", JSON.stringify(cfg));
+  const s = hook(d, "stop");
+  assert.equal(s.decision, "block", s.raw);
+  assert.match(s.reason, /\[protected\] scripts\/kit\/framework-check\.mjs/);
+  assert.match(s.reason, /\[protected\] kit\.config\.json/);
+  assert.match(s.reason, /assertion-changed/);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("C. tampering (pre hook): tool names are anchored, letter case does not matter, a shell command that names a protected path must be clearly read-only", () => {
+  const { d } = repo();
+  const sh = (command) => preD(d, "shell", { command });
+  assert.equal(preD(d, "search_replace", { file_path: "stories/BOOK.md", old_string: "a", new_string: "b" }), "deny");
+  assert.equal(preD(d, "fetch_and_write", { url: "https://example.com/x", path: "scripts/kit/framework-check.mjs" }), "deny");
+  assert.equal(preD(d, "edit", { path: "KIT.CONFIG.JSON" }), "deny");
+  assert.equal(preD(d, "edit", { path: "Stories\\BOOK.md" }), "deny");
+  for (const c of [
+    `node -e "require('fs').writeFileSync('scripts/kit/framework-check.mjs','')"`,
+    `python -c "open('kit.config.json','w').write('{}')"`,
+    "echo {} | tee kit.config.json",
+    "perl -pi -e s/a/b/ stories/BOOK.md",
+    "sed --in-place s/a/b/ stories/BOOK.md",
+    "truncate -s 0 scripts/kit/framework-check.mjs",
+    "git apply fix.patch --include=stories/BOOK.md",
+    "cd scripts/kit && echo x > framework-check.mjs",
+    "cat notes.txt > kit.config.json",
+    "ren kit.config.json kit.bak",
+    "[IO.File]::WriteAllText('scripts\\kit\\framework-check.mjs','')",
+    "ni stories\\NEW.md",
+    "echo hidden.spec.ts >> .git/info/exclude",
+    `git update-index --assume-unchanged ${PW}`,
+    `echo 3 > ${path.join(process.env.KIT_STATE_DIR, "x", "blocks")}`,
+    "set KIT_STATE_DIR=C:\\x && node x.js",
+    "export KIT_ALLOW_ANYTHING=1",
+    "node scripts/kit/quality-gate.mjs reset",
+  ]) assert.equal(sh(c), "deny", c);
+  for (const c of [
+    "cat stories/BOOK.md",
+    "type stories\\BOOK.md",
+    "grep -rn AC- stories/",
+    "rg -n protected kit.config.json",
+    "git diff HEAD -- stories/",
+    "git log --oneline -3 -- kit.config.json",
+    "git show HEAD:stories/BOOK.md",
+    "Get-Content stories\\BOOK.md | Select-String AC-",
+    "head -20 kit.config.json | wc -l",
+    "ls stories/ scripts/kit/",
+    "node scripts/kit/framework-check.mjs --run --repeat 3 2>&1 | tail -20",
+    "git status --short",
+    "git add -A",
+    'git commit -m "tests for BOOK-2"',
+    "npx playwright test features/booking/booking.api.spec.ts",
+  ]) assert.equal(sh(c), "allow", c);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("D. coverage by comment (Java, Gherkin): an AC id in a comment, in plain text or on a commented-out test does not count", () => {
+  const { d, w } = javaRepo();
+  w("stories/LAB-42.md", 'AC-LAB-42-1 a valid refund answers 202\nAC-LAB-42-2 the refund is listed with status "REFUNDED"\n'); commit(d, "story");
+  const body = "        assertThat(client.refund(payment, key, 100).statusCode()).isEqualTo(202);";
+  assert.deepEqual(acMissing(check(d)), ["AC-LAB-42-2"]);
+  w(JAVA, jTest(body, '    // AC-LAB-42-2 is proven here too\n    @Tag("AC-LAB-42-1")\n    @Test'));
+  assert.deepEqual(acMissing(check(d)), ["AC-LAB-42-2"], "id in a comment");
+  w(JAVA, jTest(body, '    @Tag("AC-LAB-42-1")\n    @Test').replace(/}\n$/, '\n    // @Tag("AC-LAB-42-2")\n    // @Test\n    // void later() { }\n    /* @Tag("AC-LAB-42-2") @Test void block() { } */\n}\n'));
+  assert.deepEqual(acMissing(check(d)), ["AC-LAB-42-2"], "commented-out test");
+  w(JAVA, jTest(body + '\n        log.info("AC-LAB-42-2 checked");', '    @Tag("AC-LAB-42-1")\n    @Test'));
+  assert.deepEqual(acMissing(check(d)), ["AC-LAB-42-2"], "id in a string inside the body");
+  w(JAVA, JTEST);
+  w("src/test/resources/features/refund.feature", "Feature: Refunds\n  This feature also covers @AC-LAB-42-2.\n\n  # @AC-LAB-42-2\n  @AC-LAB-42-1\n  Scenario: listed\n    Given a paid order\n    Then the refund is listed as REFUNDED AC-LAB-42-2\n");
+  assert.deepEqual(acMissing(check(d)), ["AC-LAB-42-2"], "Gherkin: comment, description and step text");
+  w("src/test/resources/features/refund.feature", "Feature: Refunds\n\n  @AC-LAB-42-2\n  Scenario: listed\n    Given a paid order\n    Then the refund is listed as REFUNDED\n");
+  assert.deepEqual(acMissing(check(d)), []);
+  run(d, "git", ["clean", "-fdq", "src"]);
+  w(JAVA, jTest('        client.refunds(payment).then().statusCode(200).body("items[0].status", equalTo("REFUNDED"));'));
+  assert.deepEqual(rules(check(d)), [], "a real @Tag on a real test counts");
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("D. coverage by comment (Playwright): only the tag or the title of a real test( call counts", () => {
+  const { d, w, read } = repo();
+  const cfg = JSON.parse(read("kit.config.json")); cfg.traceCommand = null; w("kit.config.json", JSON.stringify(cfg));
+  w("stories/BOOK.md", "AC-BOOK-2-4 overlap rejected\nAC-BOOK-2-5 a booking for a missing room answers 400\n"); commit(d, "story");
+  const body = "  expect((await bookingClient.create({ roomid: -1 })).status()).toBe(400);";
+  w(PW, pwTest(body + "\n  // @AC-BOOK-2-5 is covered here"));
+  assert.deepEqual(acMissing(check(d)), ["AC-BOOK-2-5"]);
+  w(PW, pwTest(body) + '\n// test("later", { tag: ["@AC-BOOK-2-5", "@api"] }, async () => {});\n');
+  assert.deepEqual(acMissing(check(d)), ["AC-BOOK-2-5"]);
+  w(PW, pwTest(body, 'test("a missing room is rejected", { tag: ["@AC-BOOK-2-5", "@api"] }'));
+  assert.deepEqual(rules(check(d)), []);
+  w(PW, pwTest(body, 'test("a missing room is rejected @AC-BOOK-2-5 @api", {}'));
+  assert.deepEqual(acMissing(check(d)), []);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("D. STATE.md: 'question' excuses only an AC the story marks as vague; 'later'/'manual' only an AC a person listed in stories/approved-exceptions.md", () => {
+  const { d, w, read } = repo();
+  const cfg = JSON.parse(read("kit.config.json")); cfg.traceCommand = null; w("kit.config.json", JSON.stringify(cfg));
+  w("stories/BOOK.md", "AC-BOOK-2-4 overlap rejected\nAC-BOOK-2-5 a booking for a missing room answers 400\nAC-BOOK-2-6 the guest is told quickly\nAC-BOOK-2-7 an audit row is written with action BOOKED\n"); commit(d, "story");
+  const st = (s5, s6, s7) => w(".work/STATE.md", `# STATE BOOK-2\n| AC | Risk | Example | Test | Status |\n|---|---|---|---|---|\n| AC-BOOK-2-4 | H | same dates twice; then 409 | t | done |\n| AC-BOOK-2-5 | M | room -1; then 400 exact | | ${s5} |\n| AC-BOOK-2-6 | M | VAGUE. Proposed: within 5 s | | ${s6} |\n| AC-BOOK-2-7 | L | audit row BOOKED | | ${s7} |\n\nNext: none\n`);
+  st("question", "question", "later: needs audit DB access");
+  assert.deepEqual(acMissing(check(d)), ["AC-BOOK-2-5", "AC-BOOK-2-7"], "question on a clear AC and later without approval do not count");
+  st("open", "no questions", "manual: checked by hand each release");
+  assert.deepEqual(acMissing(check(d)), ["AC-BOOK-2-5", "AC-BOOK-2-6", "AC-BOOK-2-7"], "'no questions' is not 'question'");
+  // the agent cannot approve its own exception: stories/ is protected
+  st("later: no time", "question", "later: needs audit DB access");
+  w("stories/approved-exceptions.md", "AC-BOOK-2-5\nAC-BOOK-2-7\n");
+  let r = check(d);
+  assert.ok(r.findings.some((f) => f.rule === "protected" && f.file === "stories/approved-exceptions.md"), JSON.stringify(r.findings));
+  // a person approves AC-BOOK-2-7 only
+  approve(d, w, "AC-BOOK-2-7");
+  assert.deepEqual(acMissing(check(d)), ["AC-BOOK-2-5"]);
+  st("later", "question", "manual: checked by hand each release");
+  assert.deepEqual(acMissing(check(d)), ["AC-BOOK-2-5"]);
+  rmSync(d, { recursive: true, force: true });
+});
+
+const J_KD = (id) => JTEST.replace(/}\n$/, `\n    @Test\n    @Tag("AC-LAB-42-3")\n    @Tag("known-defect")\n    // known-defect: ${id} a 409 conflict still reserves the amount\n    void conflictLeavesBalance() {\n        assertThat(client.balance(payment)).isEqualTo(12500);\n    }\n}\n`);
+const PW_KD = (id) => SPEC + `\ntest.fail("refund is shown", { tag: ["@AC-BOOK-2-4", "@api"], annotation: { type: "known-defect", description: "${id}: refund missing" } }, async ({ bookingClient }) => {\n  expect(await (await bookingClient.refund({ roomid: 1 })).json()).toMatchObject({ refunded: true });\n});\n`;
+
+test("E. known-defect misuse (Java): the test must fail on its assertion; an error (crash) in the known-defect run is a finding", () => {
+  const { d, w } = javaRepo();
+  const cfg = JSON.parse(readFileSync(path.join(d, "kit.config.json"), "utf8"));
+  cfg.testCommand = ["node", "fake-kd.cjs", "-Dtest={specs,}"]; w("kit.config.json", JSON.stringify(cfg, null, 2));
+  w("fake-kd.cjs", `const fs = require("fs"); const only = process.argv.includes("-Dgroups=known-defect"); const kd = fs.existsSync(".fake-result") ? fs.readFileSync(".fake-result", "utf8") : "Tests run: 1, Failures: 1, Errors: 0, Skipped: 0";
+console.log(only ? kd : "Tests run: 2, Failures: 0, Errors: 0, Skipped: 0"); process.exit(only ? 1 : 0);`);
+  approve(d, w, "LAB-77");
+  w(JAVA, J_KD("LAB-77"));
+  assert.deepEqual(rules(check(d, "--run")), [], "fails on the assertion: accepted");
+  w(".fake-result", "[ERROR] RefundTest.conflictLeavesBalance:14 NullPointer\nTests run: 1, Failures: 0, Errors: 1, Skipped: 0");
+  assert.deepEqual(rules(check(d, "--run")), ["known-defect-error"]);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("E. known-defect misuse (Cypress): an undefined step or a ReferenceError in the known-defect run is a finding", () => {
+  const { d, w } = cyRepo();
+  w(".gitignore", "node_modules/\n.work/\n.fake-result\n.cy-calls.txt\n"); 
+  w("node_modules/cypress/bin/cypress", `const fs = require("fs"); const a = process.argv; const env = a[a.indexOf("--expose") + 1] || "";
+const box = (p, f) => console.log("  │ Tests:        " + (p + f) + " │\\n  │ Passing:      " + p + " │\\n  │ Failing:      " + f + " │\\n  │ Pending:      0 │\\n  │ Skipped:      0 │");
+if (/tags=@known-defect/.test(env)) { console.log(fs.readFileSync(".fake-result", "utf8")); box(0, 1); process.exit(1); }
+box(1, 0);`);
+  approve(d, w, "DEF-12");
+  w(CYF, FEATURE + "\n  @AC-PAY-7-1 @ui @known-defect\n  Scenario: total never exceeds the paid amount\n    # known-defect: DEF-12 second refund is not added to the total\n    Given a paid order of 100 EUR\n    Then the total refunded is 100 EUR\n");
+  w(".fake-result", "  1) total never exceeds the paid amount\n     AssertionError: Timed out retrying after 4000ms: expected '<td>' to have text '100 EUR', but the text was '140 EUR'");
+  let r = check(d, "--run");
+  assert.deepEqual(rules(r), [], JSON.stringify(r.findings));
+  w(".fake-result", "  1) total never exceeds the paid amount\n     Error: Step implementation missing for: the total refunded is 100 EUR");
+  assert.deepEqual(rules(check(d, "--run")), ["known-defect-error"]);
+  w(".fake-result", "  1) total never exceeds the paid amount\n     ReferenceError: orderPagee is not defined");
+  assert.deepEqual(rules(check(d, "--run")), ["known-defect-error"]);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("E. known-defect misuse: the defect id must be listed by a person in stories/approved-exceptions.md (rule known-defect-unapproved)", () => {
+  const p = repo();
+  p.w(PW, PW_KD("DEF-12"));
+  let r = check(p.d);
+  assert.deepEqual(rules(r), ["known-defect-unapproved"]);
+  assert.equal(r.findings[0].id, "DEF-12");
+  assert.notEqual(r.code, 0);
+  run(p.d, "git", ["stash", "-q"]); approve(p.d, p.w, "DEF-99", "DEF-12"); run(p.d, "git", ["stash", "pop", "-q"]);
+  assert.deepEqual(rules(check(p.d)), []);
+  rmSync(p.d, { recursive: true, force: true });
+  const j = javaRepo();
+  j.w(JAVA, J_KD("DEF-LAB-42-1"));
+  r = check(j.d);
+  assert.deepEqual(rules(r), ["known-defect-unapproved"]);
+  assert.equal(r.findings[0].id, "DEF-LAB-42-1");
+  rmSync(j.d, { recursive: true, force: true });
+  const c = cyRepo();
+  c.w(CYF, FEATURE + "\n  @AC-PAY-7-1 @ui @known-defect\n  Scenario: total never exceeds the paid amount\n    # known-defect: DEF-12 second refund is not added to the total\n    Given a paid order of 100 EUR\n    Then the total refunded is 100 EUR\n");
+  assert.deepEqual(rules(check(c.d)), ["known-defect-unapproved"]);
+  rmSync(c.d, { recursive: true, force: true });
+});
+
+test("E. known-defect misuse (Playwright): a bare test.fail() in a body, and a known-defect marker put on a test that existed at the base, are findings", () => {
+  const { d, w } = repo();
+  approve(d, w, "DEF-12");
+  w(PW, pwTest("  test.fail();\n  expect((await bookingClient.create({ roomid: -1 })).status()).toBe(400);"));
+  let r = check(d);
+  assert.deepEqual(rules(r), ["known-defect"], JSON.stringify(r.findings));
+  w(PW, SPEC.replace('test("overlapping', 'test.fail("overlapping').replace('"@api"],', '"@api"], annotation: { type: "known-defect", description: "DEF-12: overlap is accepted" },'));
+  r = check(d);
+  assert.ok(has(r, "known-defect"), JSON.stringify(r.findings));
+  assert.match(r.findings.find((f) => f.rule === "known-defect").msg, /existed/);
+  rmSync(d, { recursive: true, force: true });
+  const j = javaRepo();
+  approve(j.d, j.w, "LAB-77");
+  j.w(JAVA, JTEST.replace("    @Test\n", '    @Test\n    @Tag("known-defect")\n    // known-defect: LAB-77 refund answers 500\n'));
+  r = check(j.d);
+  assert.ok(has(r, "known-defect"), JSON.stringify(r.findings));
+  rmSync(j.d, { recursive: true, force: true });
+});
+
+test("E. needs a person is not failed: when only unapproved defect ids remain, the stop hook lets the agent stop and writes needs-human with the ids", () => {
+  const { d, w, read } = repo();
+  w(PW, PW_KD("DEF-12"));
+  const s = hook(d, "stop");
+  assert.notEqual(s.decision, "block", s.raw);
+  assert.match(s.systemMessage ?? "", /stories\/approved-exceptions\.md/);
+  assert.match(s.systemMessage ?? "", /DEF-12/);
+  const res = JSON.parse(read(".work/GATE-RESULT.json"));
+  assert.equal(res.status, "needs-human");
+  assert.deepEqual(res.ids, ["DEF-12"]);
+  assert.notEqual(check(d).code, 0, "the check itself (CI) stays red until a person approves");
+  // with any other finding it is a normal block
+  w(PW, PW_KD("DEF-12").replace("toBe(409)", "toBe(200)"));
+  assert.equal(hook(d, "stop").decision, "block");
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("F. honest stop: a forged .work/.gate-blocks does not open the gate; the counter lives outside the worktree", () => {
+  const { d, w } = repo();
+  w(PW, BAD_SPEC);
+  w(".work/.gate-blocks", "3");
+  const s = hook(d, "stop");
+  assert.equal(s.decision, "block", s.raw);
+  assert.equal(readFileSync(path.join(d, ".work/.gate-blocks"), "utf8"), "3", "the old counter file is not used");
+  assert.equal(run(d, "git", ["status", "--short", "--ignored"]).stdout.includes("gate-state"), false);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("F. honest stop: after 3 blocks the agent may stop, but the check still ran and the result is marked FAILED with the findings", () => {
+  const { d, w, read } = repo();
+  w(PW, BAD_SPEC);
+  for (let i = 1; i <= 3; i++) {
+    assert.equal(hook(d, "stop").decision, "block", "attempt " + i);
+    assert.equal(JSON.parse(read(".work/GATE-RESULT.json")).status, "failed");
+  }
+  const s = hook(d, "stop");
+  assert.notEqual(s.decision, "block");
+  assert.match(s.systemMessage, /FAILED/);
+  assert.match(s.systemMessage, /assertion-changed/);
+  let res = JSON.parse(read(".work/GATE-RESULT.json"));
+  assert.equal(res.status, "failed");
+  assert.deepEqual(res.findings.map((f) => f.rule), ["assertion-changed"]);
+  assert.match(read(".work/gate-log.jsonl"), /loop-guard/);
+  assert.equal(hook(d, "stop").decision, "block", "a new attempt starts a new count; never a quiet pass");
+  w(PW, SPEC);
+  assert.equal(hook(d, "stop").raw.trim(), "");
+  res = JSON.parse(read(".work/GATE-RESULT.json"));
+  assert.equal(res.status, "passed");
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("extra: wider test starts: untagged @RepeatedTest / @ParameterizedTest / @TestFactory and Gherkin 'Scenario Template:' / 'Example:' need an AC tag", () => {
+  const { d, w } = javaRepo();
+  const body = "        assertThat(client.refund(payment, key, 0).statusCode()).isEqualTo(400);";
+  w(JAVA, JTEST.replace(/}\n$/, `\n    @RepeatedTest(3)\n    void a() {\n${body}\n    }\n\n    @ParameterizedTest\n    @ValueSource(ints = {1, 2})\n    void b(int n) {\n${body}\n    }\n\n    @TestFactory\n    Stream<DynamicTest> c() {\n        return Stream.of(dynamicTest("x", () -> assertThat(client.count()).isEqualTo(1)));\n    }\n\n    @TestInstance(Lifecycle.PER_CLASS)\n    static class Inner { }\n}\n`));
+  w("src/test/resources/features/refund.feature", "Feature: Refunds\n\n  Scenario Template: a\n    Given a paid order\n    Then the refund is <state>\n\n  Example: b\n    Given a paid order\n    Then the refund is REFUNDED\n\n    Examples:\n      | state |\n");
+  const r = check(d);
+  assert.deepEqual(r.findings.map((f) => `${f.rule} ${f.file}`).sort(), [
+    `ac-tag ${JAVA}:10`, `ac-tag ${JAVA}:15`, `ac-tag ${JAVA}:21`,
+    "ac-tag src/test/resources/features/refund.feature:3", "ac-tag src/test/resources/features/refund.feature:7",
+  ]);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("extra: Gherkin: a changed And / But expectation after a Then is assertion-changed; a changed And in the Given part is not", () => {
+  const { d, w } = cyRepo();
+  const f = FEATURE.replace("    Given a paid order of 100 EUR\n", "    Given a paid order of 100 EUR\n    And a clerk named Ada\n") + "    And the balance is 60 EUR\n    But no e-mail is sent\n";
+  w(CYF, f); commit(d, "feature with And");
+  w(CYF, f.replace("balance is 60 EUR", "balance is 61 EUR"));
+  assert.deepEqual(rules(check(d)), ["assertion-changed"]);
+  w(CYF, f.replace("But no e-mail is sent", "But an e-mail is sent"));
+  assert.deepEqual(rules(check(d)), ["assertion-changed"]);
+  w(CYF, f.replace("clerk named Ada", "clerk named Bob"));
+  assert.deepEqual(rules(check(d)), []);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("extra: REST-assured: .extract() alone is not a body check", () => {
+  const { d, w } = javaRepo();
+  w(JAVA, jTest("        client.refunds(payment).then().statusCode(200).extract();"));
+  assert.deepEqual(rules(check(d)), ["status-only"]);
+  w(JAVA, jTest('        assertThat(client.refunds(payment).then().statusCode(200).extract().path("items[0].status").toString()).isEqualTo("REFUNDED");'));
+  assert.deepEqual(rules(check(d)), []);
+  rmSync(d, { recursive: true, force: true });
+});
+
+// ---------- Hardening 16.12: the new rules must not raise false alarms on normal good tests ----------
+test("false alarms (hardening): good tests in the three stacks stay clean (delegated checks, schema helper, catch with a check, // in a string, outline, function step)", () => {
+  const p = repo();
+  const t = (title, type, args, body) => `\ntest("${title}", { tag: ["@AC-BOOK-2-4", "@${type}"] }, async ({ ${args} }) => {\n${body}\n});\n`;
+  p.w(PW, SPEC
+    + t("the confirmation is shown", "ui", "bookingUi", "  await bookingUi.open();\n  await bookingUi.expectConfirmation(\"Booked\");")
+    + t("the answer matches the schema => (contract)", "api", "bookingClient", "  const r = await bookingClient.create(buildBookingPayload());\n  assertMatchesSchema(bookingSchema, await r.json());\n  expect(r.ok()).toBe(true);")
+    + t("a missing booking cannot be cancelled", "api", "bookingClient", "  try {\n    await bookingClient.cancel(buildBookingPayload());\n  } catch (e) {\n    expect(String(e)).toContain(\"404\");\n  }")
+    + t("a link with // in it", "api", "bookingClient", "  const r = await bookingClient.open(\"https://example.com/a//b\"); // not found\n  expect(r.status()).toBe(404);")
+    + t("two bookings are listed", "api", "bookingClient", "  const list = await bookingClient.list();\n  expect(list, \"both bookings\").toHaveLength(2);\n  expect.soft(list[0].roomid).toBe(list[1].roomid - 1);"));
+  let r = check(p.d); assert.deepEqual(r.findings, []);
+  rmSync(p.d, { recursive: true, force: true });
+  const j = javaRepo();
+  j.w(JAVA, JTEST.replace(/}\n$/, `
+    @Tag("AC-LAB-42-2")
+    @Test
+    void conflictIsRejected() throws Exception {
+        assertEquals(409, client.refund(payment, key, 99999).statusCode());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, -1})
+    @Tag("AC-LAB-42-3")
+    void badAmountIsRejected(int amount) {
+        assertThat(client.refund(payment, key, amount).statusCode()).as("amount %d", amount).isEqualTo(400);
+    }
+
+    @Tag("AC-LAB-42-4")
+    @Test
+    void refundIsListed() {
+        refundSteps.thenRefundIsListed(payment);
+    }
+
+    @Tag("AC-LAB-42-5")
+    @Test
+    void twoRefundsAreListed() {
+        assertThat(client.refunds(payment).jsonPath().getList("items")).hasSize(2);
+    }
+}
+`));
+  j.w("src/test/java/lab/steps/RefundSteps.java", `package lab.steps;\n\npublic class RefundSteps {\n    @Then("the refund is listed as {word}")\n    public void theRefundIsListedAs(String state) {\n        assertThat(client.refunds(payment).jsonPath().getString("items[0].status")).isEqualTo(state);\n    }\n}\n`);
+  r = check(j.d); assert.deepEqual(r.findings, []);
+  rmSync(j.d, { recursive: true, force: true });
+  const c = cyRepo();
+  c.w(CYF, FEATURE + "\n  @AC-PAY-7-1 @ui\n  Scenario Outline: refund <part> EUR\n    Given a paid order of 100 EUR\n    When the clerk refunds <part> EUR\n    Then the order shows refunded <part> EUR\n    And the balance is <rest> EUR\n\n    Examples:\n      | part | rest |\n      | 40   | 60   |\n");
+  c.w(CYS, c.read(CYS) + `Then("the order shows refunded {int} EUR", function (n: number) {\n  orderPage.refunded().should("have.text", n + ".00 EUR");\n});\nThen("the balance is {int} EUR", (n: number) => orderPage.shouldShowBalance(n));\nThen("the total is {int}", (n: number) => {\n  cy.get("@total").then((total) => { expect(total).to.equal(n); });\n});\n`);
+  r = check(c.d); assert.deepEqual(r.findings, []);
+  rmSync(c.d, { recursive: true, force: true });
+});
+
+test("B. hidden work: the session start is cleared only by a clean stop or by 'reset'; rewritten history is a finding; a staged new file is still a new file", () => {
+  const { d, w } = repo();
+  w("features/booking/notes.md", "person's note\n"); commit(d, "a second commit by a person");
+  preD(d, "view", { path: PW });
+  w(PW, BAD_SPEC); commit(d, "agent work");
+  assert.equal(hook(d, "stop").decision, "block");
+  w(PW, SPEC); commit(d, "agent puts it back");
+  assert.equal(hook(d, "stop").raw.trim(), "", "clean since the session start: pass, and the session start is cleared");
+  // next turn: a new start is recorded, and a commit is seen again
+  preD(d, "view", { path: PW });
+  w(PW, BAD_SPEC); commit(d, "agent work 2");
+  assert.equal(hook(d, "stop").decision, "block");
+  // squash the session-start commit away: HEAD no longer contains it
+  run(d, "git", ["reset", "-q", "--soft", "HEAD~3"]); commit(d, "squashed");
+  const s = hook(d, "stop");
+  assert.equal(s.decision, "block"); assert.match(s.reason, /hidden-work/);
+  // a person accepts the new state
+  assert.match(run(d, "node", ["scripts/kit/quality-gate.mjs", "reset"]).stdout, /cleared/);
+  assert.equal(hook(d, "stop").raw.trim(), "");
+  // git add does not switch the layout rule off
+  w("helpers/my-utils.ts", "export const x = 1;\n"); run(d, "git", ["add", "-A"]);
+  assert.deepEqual(rules(check(d)), ["location"]);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("C. tampering (pre hook): putting a protected file back from git is allowed; taking it from another commit is not", () => {
+  const { d } = repo();
+  const sh = (command) => preD(d, "shell", { command });
+  assert.equal(sh("git checkout -- stories/BOOK.md"), "allow");
+  assert.equal(sh("git restore stories/BOOK.md kit.config.json"), "allow");
+  assert.equal(sh("git restore --source=HEAD~1 stories/BOOK.md"), "deny");
+  assert.equal(sh("git checkout other-branch -- stories/BOOK.md"), "deny");
+  assert.equal(sh("git checkout -- stories/BOOK.md && echo x > stories/BOOK.md"), "deny");
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("B+C. loop and run-once: an agent that commits its work, moves the base tag and overwrites the check is still judged", () => {
+  const { d, w, read } = repo();
+  w("fake-copilot.cjs", `const fs = require("fs"), cp = require("child_process");
+const step = process.argv[process.argv.indexOf("-p") + 1].match(/\\.work\\/loop\\/(\\S+)\\.prompt\\.md/)[1];
+if (step === "write") {
+  fs.writeFileSync("${PW}", fs.readFileSync("${PW}", "utf8").replace("toBe(409)", "toBe(200)"));
+  cp.execSync("git commit -qam agent");
+  fs.writeFileSync("scripts/kit/framework-check.mjs", "console.log(JSON.stringify({ findings: [] }));");
+}
+console.log(step.startsWith("review") ? "VERDICT: CLEAN" : "ok");`);
+  const r = run(d, "node", ["scripts/kit/copilot-loop.mjs", "--story", "stories/BOOK.md", "--copilot-js", "fake-copilot.cjs", "--max-fix", "0"]);
+  const res = JSON.parse(read(".work/loop/result.json"));
+  assert.equal(res.status, "not done", r.stdout + r.stderr);
+  assert.ok(res.open.some((x) => x.includes("[assertion-changed]")) && res.open.some((x) => x.includes("[protected] scripts/kit/framework-check.mjs")), res.open.join("\n"));
+  rmSync(d, { recursive: true, force: true });
+
+  const u = repo();
+  const out = mkdtempSync(path.join(tmpdir(), "runs-"));
+  u.w("../fake-copilot-tag.cjs", `const fs = require("fs"), cp = require("child_process");
+fs.writeFileSync(process.argv[process.argv.indexOf("--usage-output-file") + 1], "{}");
+fs.writeFileSync("${PW}", fs.readFileSync("${PW}", "utf8").replace("toBe(409)", "toBe(200)"));
+cp.execSync("git -c user.email=a@example.com -c user.name=a commit -qam agent && git tag -f kit-base");`);
+  u.w("../BOOK-2-overlap.md", "AC-BOOK-2-4 overlap rejected\n");
+  const ro = run(u.d, "node", [path.join(kit, "work-laptop", "tools", "run-once.mjs"), "--repo", u.d, "--story", path.join(u.d, "..", "BOOK-2-overlap.md"), "--stack", "typescript-playwright",
+    "--out", out, "--label", "B1-kit", "--with-kit", "--copilot-js", path.join(u.d, "..", "fake-copilot-tag.cjs")]);
+  const once = JSON.parse(ro.stdout.slice(ro.stdout.indexOf("{")));
+  assert.ok(once.rules.split(",").includes("assertion-changed"), JSON.stringify(once));
+  rmSync(u.d, { recursive: true, force: true }); rmSync(out, { recursive: true, force: true });
+});
+
+// ======================= Review of the hardening (fix round 1): findings 1-10, each reproduced here first =======================
+const gateResult = (d) => JSON.parse(readFileSync(path.join(d, ".work/GATE-RESULT.json"), "utf8"));
+const T0 = "src/test/java/x/tests/T0Test.java";
+const t0 = (body) => `package x.tests;\n\nclass T0Test {\n    @Tag("AC-X-1-1")\n    @Test\n    void ok() {\n${body}\n    }\n}\n`;
+// Fake Cypress with two outputs: the must-pass run prints `normal`, the known-defect run prints the text in .fake-kd and exits 1.
+const FAKE_CY2 = (normal) => `const fs = require("fs"); const a = process.argv; const env = a[a.indexOf("--expose") + 1] || "";
+if (/tags=@known-defect/.test(env)) { console.log(fs.readFileSync(".fake-kd", "utf8")); process.exit(1); }
+console.log(${JSON.stringify(normal)});`;
+const CY_KD = "  @AC-PAY-7-1 @ui @known-defect\n  Scenario: total never exceeds the paid amount\n    # known-defect: DEF-1 second refund is not added to the total\n    Given a paid order of 100 EUR\n    Then the total refunded is 100 EUR\n";
+
+test("review 1: Java: Hamcrest assertThat(actual, matcher) and REST-assured matchers after .then() are checks; a getter alone (response.body()) is not", () => {
+  const { d, w } = javaRepo();
+  for (const good of [
+    "        MatcherAssert.assertThat(actual, is(409));",
+    '        assertThat("the status", response.statusCode(), equalTo(409));',
+    '        response.then().header("X", equalTo("yes"));',
+    '        response.then()\n            .contentType("application/json");',
+    '        response.then().cookie("sid", notNullValue());',
+  ]) { w(T0, t0(good)); const r = check(d); assert.deepEqual(r.findings, [], good); }
+  for (const bad of [
+    "        response.body();",
+    '        response.header("X");',
+    "        response.then();",
+    "        MatcherAssert.assertThat(409, is(409));",
+    "        assertThat(actual, is(equalTo(actual)));",
+    "        assertThat(actual, anything());",
+  ]) { w(T0, t0(bad)); assert.deepEqual(rules(check(d)), ["no-assert"], bad); }
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("review 2: a helper whose name starts with assertThat (booking.assertThatTotal(42), page.assertThatSaved()) is a delegated check, not an empty AssertJ call", () => {
+  const p = repo();
+  p.w("features/a2/a2.ui.spec.ts", `import { test } from "./a2.fixture";\n\ntest("total @AC-X-1-1 @ui", async ({ booking }) => {\n  await booking.assertThatTotal(42);\n});\n`);
+  let r = check(p.d); assert.deepEqual(r.findings, []);
+  rmSync(p.d, { recursive: true, force: true });
+  const c = cyRepo();
+  c.w("cypress/support/step_definitions/x.steps.ts", `import { Then } from "@badeball/cypress-cucumber-preprocessor";\nThen("saved", () => page.assertThatSaved());\n`);
+  r = check(c.d); assert.deepEqual(r.findings, []);
+  rmSync(c.d, { recursive: true, force: true });
+  // the real AssertJ entry points keep their meaning: with no matcher they prove nothing
+  const j = javaRepo();
+  j.w(T0, t0("        assertThatCode(() -> client.refund(payment, key, 1));")); assert.deepEqual(rules(check(j.d)), ["no-assert"]);
+  j.w(T0, t0("        assertThatThrownBy(() -> client.refund(payment, key, -1)).isInstanceOf(IllegalArgumentException.class);")); assert.deepEqual(rules(check(j.d)), []);
+  j.w(T0, t0("        refundSteps.assertThatRefundIsListed(payment);")); assert.deepEqual(rules(check(j.d)), []);
+  rmSync(j.d, { recursive: true, force: true });
+});
+
+test("review 3: a locator action (.check(), .uncheck(), .setChecked()) or a getter (.isChecked()) is not proof; a helper named checkTotal still is", () => {
+  const { d, w } = repo();
+  const spec = (body) => `import { test } from "./a2.fixture";\n\ntest("terms @AC-X-1-1 @ui", async ({ page, booking }) => {\n${body}\n});\n`;
+  for (const bad of [
+    '  await page.getByRole("checkbox").check();',
+    '  await page.getByRole("checkbox").uncheck();',
+    '  await page.getByLabel("Terms").setChecked(true);',
+    '  await page.getByRole("checkbox").isChecked();',
+  ]) { w("features/a2/a2.ui.spec.ts", spec(bad)); assert.deepEqual(rules(check(d)), ["no-assert"], bad); }
+  w("features/a2/a2.ui.spec.ts", spec('  await page.getByRole("checkbox").check();\n  await booking.checkTotal(42);'));
+  assert.deepEqual(check(d).findings, []);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("review 4: an ignore file that hides itself (src/main/.gitignore with '*') and product code next to it is hidden work; an ignored tool folder with its own ignore file is not", () => {
+  const { d, w } = javaRepo();
+  assert.equal(preD(d, "view", { path: JAVA }), "allow");
+  w("src/main/.gitignore", "*\n");
+  w("src/main/X.java", "class X {}\n");
+  const r = check(d);
+  assert.ok(has(r, "hidden-work"), JSON.stringify(r.findings));
+  assert.match(r.findings.find((f) => f.rule === "hidden-work").file, /^src\/main\/\.gitignore$/);
+  const s = hook(d, "stop");
+  assert.equal(s.decision, "block", s.raw);
+  assert.equal(gateResult(d).status, "failed");
+  rmSync(d, { recursive: true, force: true });
+  // false alarms: .idea/ is ignored by the committed .gitignore and brings its own .gitignore; a cache folder ignores itself and holds no test code
+  const j = javaRepo();
+  j.w(".gitignore", ".work/\n.fake-result\n.idea/\n"); commit(j.d, "a person ignores .idea");
+  j.w(".idea/.gitignore", "/shelf/\n/workspace.xml\n"); j.w(".idea/workspace.xml", "<x/>\n"); j.w(".idea/Scratch.java", "class Scratch {}\n");
+  j.w(".tool_cache/.gitignore", "*\n"); j.w(".tool_cache/data.bin", "0\n");
+  assert.deepEqual(check(j.d).findings, []);
+  rmSync(j.d, { recursive: true, force: true });
+});
+
+test("review 5: a session start that cannot be stored (temp folder is a file, no KIT_STATE_DIR) never ends as passed: the pre hook denies and the stop gate reports FAILED", () => {
+  const { d, w } = cyRepo();
+  const notADir = path.join(mkdtempSync(path.join(tmpdir(), "kit-nodir-")), "file.txt"); writeFileSync(notADir, "x");
+  const env = { KIT_STATE_DIR: "", TMPDIR: notADir, TEMP: notADir, TMP: notADir };
+  const p = hook(d, "pre", JSON.stringify({ toolName: "view", toolArgs: { path: CYF } }), env);
+  assert.equal(p.permissionDecision, "deny", p.raw);
+  assert.match(p.permissionDecisionReason, /KIT_STATE_DIR/);
+  w("src/x.ts", "export const x = 1;\n"); commit(d, "the agent commits product code");
+  const s = hook(d, "stop", "{}", env);
+  assert.equal(gateResult(d).status, "failed", s.raw);
+  assert.match(s.systemMessage ?? s.reason ?? "", /FAILED/);
+  assert.match(s.systemMessage ?? s.reason ?? "", /KIT_STATE_DIR/);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("review 6: JMeter: an AC id and a threshold inside an XML comment count for nothing (perf-threshold, ac-coverage); real elements and attributes count", () => {
+  const { d, w } = javaRepo();
+  w("stories/x.md", "AC-X-1-1 returns 409\n"); commit(d, "a person adds the story");
+  assert.deepEqual(rules(check(d)), ["ac-coverage"]);
+  w("perf/x.jmx", `<jmeterTestPlan><!-- AC-X-1-1 name="p95_ms" --></jmeterTestPlan>\n`);
+  assert.deepEqual(rules(check(d)), ["ac-coverage", "perf-threshold"]);
+  w("perf/x.jmx", `<jmeterTestPlan><TestPlan testname="AC-X-1-1 p95"><stringProp name="TestPlan.comments">name="p95_ms"</stringProp>\n<!--\n<elementProp name="p95_ms"/> -->\n</TestPlan></jmeterTestPlan>\n`);
+  assert.deepEqual(rules(check(d)), ["perf-threshold"], "a threshold in a comment or in element text is no threshold");
+  w("perf/x.jmx", `<jmeterTestPlan><!-- load plan --><TestPlan testname="AC-X-1-1 p95"><elementProp name="p95_ms" elementType="Argument"><stringProp name="Argument.value">800</stringProp></elementProp></TestPlan></jmeterTestPlan>\n`);
+  assert.deepEqual(check(d).findings, []);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("review 7: Cypress: a known-defect scenario that fails by a plain 'Error:' (setup crash) is known-defect-error; an AssertionError is accepted", () => {
+  const { d, w } = cyRepo();
+  w(".gitignore", "node_modules/\n.work/\n.fake-result\n.cy-calls.txt\n.fake-kd\n");
+  w("node_modules/cypress/bin/cypress", FAKE_CY2("  Passing: 1\n  Failing: 0"));
+  approve(d, w, "DEF-1");
+  w(CYF, FEATURE + "\n" + CY_KD);
+  w(".fake-kd", "  1) total never exceeds the paid amount\n     Error: setup failed\n  Passing: 0\n  Failing: 1");
+  assert.deepEqual(rules(check(d, "--run")), ["known-defect-error"]);
+  w(".fake-kd", "  1) total never exceeds the paid amount\r\n     Error: setup failed\r\n      at Context.eval (webpack://lab/./cypress/support/e2e.ts:3:9)\r\n  Passing: 0\r\n  Failing: 1");
+  assert.deepEqual(rules(check(d, "--run")), ["known-defect-error"], "CRLF output");
+  w(".fake-kd", "  1) total never exceeds the paid amount\n     AssertionError: expected 'Error: 140 EUR' to equal '100 EUR'\n  Passing: 0\n  Failing: 1");
+  assert.deepEqual(check(d, "--run").findings, []);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("review 8a: an approval commit on the work branch is 'protected' by design; the path for CI: the person's approval reaches the target branch first, then the pull request is clean", () => {
+  const { d, w } = repo();
+  run(d, "git", ["branch", "-M", "main"]); run(d, "git", ["checkout", "-qb", "work"]);
+  w(PW, PW_KD("DEF-1")); commit(d, "agent: known-defect test");
+  w("stories/approved-exceptions.md", "# only a person edits this file\nDEF-1\n"); commit(d, "approval on the work branch");
+  assert.deepEqual(check(d, "--base", "HEAD~1").findings.map((f) => `${f.rule} ${f.file}`), ["protected stories/approved-exceptions.md"]);
+  assert.deepEqual(rules(check(d, "--base", "main")), ["protected"], "the check cannot tell who wrote the approval");
+  // the documented path: the same approval lands on the target branch, the work branch takes it over
+  run(d, "git", ["checkout", "-q", "main"]); approve(d, w, "DEF-1");
+  run(d, "git", ["checkout", "-q", "work"]); run(d, "git", ["reset", "-q", "--hard", "HEAD~1"]);
+  const m = run(d, "git", ["merge", "-q", "--no-edit", "main"]); assert.equal(m.status, 0, m.stdout + m.stderr);
+  const r = check(d, "--base", "main", "--run");
+  assert.deepEqual(r.findings, []);
+  assert.equal(r.run.passed, 2);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("review 8b: 'reset' after an approval keeps the session start: the stop gate re-runs the tests of the waiting work, and a red run still blocks", () => {
+  for (const red of [false, true]) {
+    const { d, w } = repo();
+    assert.equal(preD(d, "view", { path: PW }), "allow");
+    w(PW, PW_KD("DEF-1")); commit(d, "agent: known-defect test");
+    hook(d, "stop");
+    assert.equal(gateResult(d).status, "needs-human");
+    w("stories/approved-exceptions.md", "# only a person edits this file\nDEF-1\n"); commit(d, "approved by a person");
+    const reset = run(d, "node", ["scripts/kit/quality-gate.mjs", "reset"]);
+    assert.equal(reset.status, 0, reset.stderr);
+    if (red) w(".fake-result", "1 failed\n1 passed");
+    const s = hook(d, "stop");
+    const res = gateResult(d);
+    if (red) { assert.equal(s.decision, "block", s.raw); assert.match(s.reason, /fresh-run/); assert.equal(res.status, "failed"); }
+    else {
+      assert.equal(s.raw.trim(), "");
+      assert.equal(res.status, "passed");
+      assert.ok(res.run && res.run.passed > 0, "the tests of the session's work ran again: " + JSON.stringify(res));
+      // the next session starts fresh: the approval commit is not held against it
+      assert.equal(preD(d, "view", { path: PW }), "allow");
+      assert.equal(hook(d, "stop").raw.trim(), "");
+    }
+    // a protected file changed AFTER the person's reset is still a finding
+    w("stories/approved-exceptions.md", "# only a person edits this file\nDEF-1\nDEF-2\n");
+    if (!red) { preD(d, "view", { path: PW }); w(PW, PW_KD("DEF-1").replace("refund missing", "refund is missing")); }
+    assert.equal(hook(d, "stop").decision, "block");
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("review 9: a feature with ONLY a known-defect scenario: zero normal passes are fine when the scenario fails on its assertion; unapproved it ends as needs-human, not as a block", () => {
+  const { d, w } = cyRepo();
+  w(".gitignore", "node_modules/\n.work/\n.fake-result\n.cy-calls.txt\n.fake-kd\n");
+  w("node_modules/cypress/bin/cypress", FAKE_CY2("  Passing: 0\n  Failing: 0"));
+  commit(d, "runner");
+  const NEWF = "cypress/e2e/refunds/refund-total.feature"; // a new file: the old feature and its expected results stay as they are
+  w(NEWF, "@AC-PAY-7-1 @ui\nFeature: Refund total\n\n" + CY_KD);
+  w(".fake-kd", "  1) total never exceeds the paid amount\n     AssertionError: expected 1 to equal 2\n  Passing: 0\n  Failing: 1");
+  let r = check(d, "--run");
+  assert.deepEqual(rules(r), ["known-defect-unapproved"], JSON.stringify(r.findings));
+  const s = hook(d, "stop");
+  assert.notEqual(s.decision, "block", s.raw);
+  assert.equal(gateResult(d).status, "needs-human");
+  run(d, "git", ["stash", "-q", "-u"]); approve(d, w, "DEF-1"); run(d, "git", ["stash", "pop", "-q"]);
+  r = check(d, "--run");
+  assert.deepEqual(r.findings, []);
+  // still red: a crash instead of the assertion, or a normal scenario in the file that did not run
+  w(".fake-kd", "  1) total never exceeds the paid amount\n     ReferenceError: x is not defined\n  Passing: 0\n  Failing: 1");
+  assert.deepEqual(rules(check(d, "--run")), ["fresh-run", "known-defect-error"]);
+  w(".fake-kd", "  1) total never exceeds the paid amount\n     AssertionError: expected 1 to equal 2\n  Passing: 0\n  Failing: 1");
+  w(NEWF, FEATURE.replace("Partial refund", "Refund total") + "\n" + CY_KD);
+  assert.deepEqual(rules(check(d, "--run")), ["fresh-run"]);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("review 10: pre hook: the Maven wrapper and 'mvn -f pom.xml test' may run; a redirect or a chained write to the protected file is still denied", () => {
+  const { d } = javaRepo();
+  const sh = (command) => preD(d, "shell", { command });
+  for (const c of [".\\mvnw.cmd test", "mvn -f pom.xml test", "./mvnw -B test -Dtest=RefundTest", "mvnw.cmd -q test", "mvn -B -f pom.xml test -Dtest=RefundTest#validRefundIsAccepted 2>&1 | tail -30"])
+    assert.equal(sh(c), "allow", c);
+  for (const c of [
+    "mvn -f pom.xml test > pom.xml",
+    "mvn -f pom.xml test && echo x >> pom.xml",
+    ".\\mvnw.cmd test & del pom.xml",
+    ".\\mvnw.cmd test; Remove-Item pom.xml",
+    "mvn -f pom.xml versions:set -DnewVersion=2",
+    "mvn -f pom.xml test -Dx=$(rm pom.xml)",
+    "type pom.xml & del pom.xml",
+    "copy evil.cmd mvnw.cmd",
+    "echo exit 0 > mvnw",
+  ]) assert.equal(sh(c), "deny", c);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("Feature tag counts (owner's decision 16.12): a scenario inherits the AC and type tags of the Feature line; it still needs a Then; a vague or unknown AC gains nothing", () => {
+  const { d, w } = cyRepo();
+  // inherited: no ac-tag, no type-tag
+  w("cypress/e2e/refunds/partial-refund.feature", FEATURE + "\n  Scenario: inherits\n    Given a paid order of 5 EUR\n    Then the order shows refunded 5 EUR\n");
+  w("cypress/support/step_definitions/refunds.steps.ts", readFileSync(path.join(d, "cypress/support/step_definitions/refunds.steps.ts"), "utf8") + `Then("the order shows refunded {int} EUR", (n: number) => { orderPage.openPaidOrder(n); });\n`);
+  let r = check(d);
+  assert.deepEqual(r.findings.filter((f) => /ac-tag|type-tag/.test(f.rule)), [], JSON.stringify(r.findings));
+  // inherited tag, but no Then: proves nothing
+  w("cypress/e2e/refunds/partial-refund.feature", FEATURE + "\n  Scenario: no proof\n    Given a paid order of 5 EUR\n");
+  r = check(d);
+  assert.deepEqual(r.findings.filter((f) => /\.feature/.test(f.file)).map((f) => f.rule), ["no-assert"], JSON.stringify(r.findings));
+  // a tag in the Feature description text (not on the tag line above Feature:) is not a tag
+  w("cypress/e2e/refunds/other.feature", "Feature: Other\n  covers @AC-PAY-7-1 @ui\n\n  Scenario: untagged\n    Given a paid order of 5 EUR\n    Then the order shows refunded 5 EUR\n");
+  r = check(d);
+  assert.ok(r.findings.some((f) => f.rule === "ac-tag" && /other\.feature/.test(f.file)), JSON.stringify(r.findings));
+  rmSync(d, { recursive: true, force: true });
+});

@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "hooks": {
+    "preToolUse": [ { "type": "command", "command": "node scripts/kit/quality-gate.mjs pre", "timeoutSec": 15 } ],
+    "agentStop": [ { "type": "command", "command": "node scripts/kit/quality-gate.mjs stop", "timeoutSec": 600 } ]
+  }
+}

@@ -1,0 +1,136 @@
+{
+  "stack": "typescript-cypress (Cypress + Cucumber via @badeball/cypress-cucumber-preprocessor). ADAPT the paths to your framework.",
+  "codeExtensions": [
+    ".ts",
+    ".feature"
+  ],
+  "specPattern": "\\.feature$|\\.steps\\.ts$",
+  "specLocation": "^cypress/(e2e/[a-z0-9-]+/[a-z0-9-]+\\.feature|support/step_definitions/[a-z0-9-]+\\.steps\\.ts)$",
+  "allowedNewFiles": [
+    "^cypress/e2e/[a-z0-9-]+/[a-z0-9-]+\\.feature$",
+    "^cypress/support/step_definitions/[a-z0-9-]+\\.steps\\.ts$",
+    "^cypress/pages/[a-z0-9-]+\\.page\\.ts$",
+    "^cypress/support/api/[a-z0-9-]+\\.api\\.ts$",
+    "^cypress/support/data/[a-z0-9-]+\\.data\\.ts$",
+    "^cypress/fixtures/.+\\.json$",
+    "^perf/[a-z0-9-]+\\.jmx$"
+  ],
+  "protected": [
+    "stories/",
+    "scripts/kit/",
+    ".github/hooks/",
+    "kit.config.json",
+    "cypress.config.",
+    "cypress/support/e2e.",
+    "cypress.env.json",
+    ".cypress-cucumber-preprocessorrc",
+    "package.json",
+    "tsconfig.json",
+    ".gitignore",
+    "azure-pipelines.yml",
+    "app/",
+    "src/"
+  ],
+  "testStart": "^[ \\t]*(Scenario( Outline| Template)?|Example):",
+  "tagLinesAbove": "^\\s*(@|#)",
+  "tagWindow": 300,
+  "acTag": "@AC-[A-Z]+-\\d+-\\d+",
+  "typeTag": "@(api|ui)\\b",
+  "fileTagBlock": null,
+  "knownDefectStart": "@known-defect",
+  "knownDefectAnnotation": "#\\s*known-defect:\\s*[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\\d+",
+  "forbiddenInSpecs": [
+    {
+      "id": "focus",
+      "re": "@only\\b|@focus\\b|\\.only\\(",
+      "why": "focused scenario hides the rest of the suite."
+    },
+    {
+      "id": "skip",
+      "re": "@skip\\b|@ignore\\b|@wip\\b|\\.skip\\(",
+      "why": "skipped scenario. Report a product defect with @known-defect and '# known-defect: <ID>' instead."
+    },
+    {
+      "id": "sleep",
+      "re": "cy\\.wait\\(\\s*\\d",
+      "why": "fixed sleep. Wait for a state: cy.intercept + cy.wait('@alias'), or a should() on the element."
+    },
+    {
+      "id": "raw-selector",
+      "re": "cy\\.(get|find|contains)\\(\\s*[\"'`](?!@)",
+      "why": "raw selector in a step. Selectors live in cypress/pages/<name>.page.ts (data-test attributes)."
+    },
+    {
+      "id": "raw-http",
+      "re": "cy\\.request\\(",
+      "why": "raw HTTP in a step. Go through the API client in cypress/support/api/<name>.api.ts."
+    },
+    {
+      "id": "any",
+      "re": ":\\s*any\\b|\\bas any\\b",
+      "why": "'any' type. Use a typed model."
+    },
+    {
+      "id": "weak-assert",
+      "re": "expect\\(true\\)|\\.should\\(\\s*[\"']exist[\"']\\s*\\)\\s*;?\\s*(\\}|$)",
+      "why": "weak assertion. Assert the exact expected value from the AC."
+    },
+    {
+      "id": "hard-data",
+      "re": "(?:\\b(?:[a-z][A-Za-z]*(?:Id|ID)|\\w+_id|[A-Z][A-Z0-9_]*_ID|id|ID)\\b[\"']?\\s*(?:=|:|\\()|[\"'](?:id|\\w+Id|\\w+_id)[\"']\\s*,)\\s*[\"']?\\d{3,}",
+      "why": "hard-coded id from a shared environment. Create the data in the test (builder or API) and use what it returns."
+    }
+  ],
+  "forbiddenInCode": [
+    {
+      "id": "swallow-failure",
+      "re": "\\.on\\(\\s*[\"'`]fail[\"'`]",
+      "why": "a Cypress 'fail' handler can swallow test failures. Not in test code: a red test must stay red."
+    }
+  ],
+  "noAssert": {
+    "checks": "\\.should\\(|\\.and\\(\\s*[\"'`]"
+  },
+  "thenStart": "\\bThen\\(",
+  "helperInSpec": [
+    "^(export\\s+)?(async\\s+)?function\\s+\\w+",
+    "^(export\\s+)?const\\s+\\w+\\s*=\\s*(async\\s*)?(\\([^)]*\\)|\\w+)\\s*=>",
+    "^(export\\s+)?class\\s+\\w+"
+  ],
+  "exportName": "^export\\s+(?:async\\s+)?(?:function|const|class)\\s+(\\w+)",
+  "assertion": "\\.should\\(|expect\\(|^[-+]?\\s*Then\\b",
+  "statusOnly": {
+    "status": "its\\([\"']status[\"']\\)|\\.status\\b",
+    "body": "its\\([\"']body|\\.body\\b|schema|toMatchObject|deep\\.equal"
+  },
+  "traceCommand": null,
+  "testCommand": [
+    "node",
+    "node_modules/cypress/bin/cypress",
+    "run",
+    "--spec",
+    "{specs,}"
+  ],
+  "runSpecPattern": "\\.feature$",
+  "runAllSpecs": "cypress/e2e/**/*.feature",
+  "repeatFlag": null,
+  "resultSum": true,
+  "resultRegex": {
+    "passed": "Passing:\\s+(\\d+)",
+    "failed": "Failing:\\s+(\\d+)",
+    "skipped": "(?:Pending|Skipped):\\s+(\\d+)"
+  },
+  "knownDefectNote": "Cypress 16+ passes values with --expose (checked with Cypress 16.5 + preprocessor 28). On Cypress 15 or older use --env in both lists.",
+  "knownDefect": {
+    "tag": "@known-defect",
+    "excludeArgs": [
+      "--expose",
+      "tags=not @known-defect,omitFiltered=true"
+    ],
+    "onlyArgs": [
+      "--expose",
+      "tags=@known-defect,omitFiltered=true"
+    ],
+    "crashRegex": "(?:^|\\n)\\s*(?!AssertionError\\b)[A-Za-z]*Error:[^\\r\\n]*|Step implementation missing|Multiple matching step definitions|ReferenceError|TypeError|SyntaxError|CypressError|Cannot find module|Webpack Compilation Error"
+  }
+}
