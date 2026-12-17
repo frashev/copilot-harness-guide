@@ -2065,3 +2065,298 @@ test("CI vague: (d) TF_BUILD=True gives the same exit code and status as the pla
     rmSync(d, { recursive: true, force: true });
   }
 });
+
+// ---------- Review round 2: 18 gaps and 4 false alarms. One self-test per finding id (R01 to R28; the missing numbers were no findings) ----------
+const C1 = "AC-CART-1-1", C2 = "AC-CART-1-2", CLEAR = `${C1} shows 2 items\n`, VAGUE2 = `${C2} loads quickly\n`;
+const CARTF = "cypress/e2e/cart/count.feature", CARTS = "cypress/support/step_definitions/cart.steps.ts";
+const CARTJ = "src/test/java/shop/tests/CartTest.java", JSTEPS = "src/test/java/shop/steps/CartSteps.java", JFEAT = "src/test/resources/features/cart.feature";
+const LISTF = "stories/approved-exceptions.md", MVN_OK = "Tests run: 1, Failures: 0, Errors: 0, Skipped: 0";
+const cartFeature = (tags = `@${C1} @api`, steps = "    Then count is 2") => `${tags}\nFeature: Cart\n\n  Scenario: count\n${steps}\n`;
+const cartJava = (body, head = `    @Test\n    @Tag("${C1}")`, after = "") => `package shop.tests;\n\nclass CartTest {\n${head}\n    void count() {\n        ${body}\n    }\n${after}}\n`;
+const cartSteps = (then, when = "cart.refresh();") => `package shop.steps;\n\nclass CartSteps {\n    @When("I refresh")\n    public void refresh() {\n        ${when}\n    }\n\n    @Then("count is 2")\n    public void count() {\n${then}    }\n}\n`;
+const CHECK2 = "        assertEquals(2, cart.count());\n";
+// A repo with the cart story (and more files) on main, and the branch "work" checked out.
+const cartRepo = (make, story, files = {}) => {
+  const p = make(); p.w("stories/cart.md", story);
+  for (const [f, s] of Object.entries(files)) p.w(f, s);
+  commit(p.d, "cart on main");
+  if (make === javaRepo) p.w(".fake-result", MVN_OK);
+  return asPr(p);
+};
+const work = (p, files) => { for (const [f, s] of Object.entries(files)) p.w(f, s); commit(p.d, "work"); return p; };
+const since = (p, ...a) => check(p.d, "--base", "main", ...a);
+const drop = (p) => rmSync(p.d, { recursive: true, force: true });
+const told = (r) => r.out ?? JSON.stringify(r.findings);
+// The findings of one change (files on main, then files of the work), without a test run.
+const judge = (make, story, files, change) => { const p = work(cartRepo(make, story, files), change), r = since(p); drop(p); return r; };
+
+test("review round 2, R01: CI reads the approvals from the target branch: an id that a person took off the list there no longer excuses a missing test", () => {
+  const p = cartRepo(javaRepo, CLEAR, { [LISTF]: `# only a person edits this file\n${C1}\n` });
+  work(p, { "notes.md": "Review\n" });
+  let r = ci(p.d, ["--base", "main"]);
+  assert.equal(r.code, 0, r.out); // still approved: it may wait
+  assert.deepEqual(r.res.allowedToWait, [C1]);
+  run(p.d, "git", ["checkout", "-q", "main"]); p.w(LISTF, "# revoked\n"); commit(p.d, "revoked by a person"); syncOrigin(p.d);
+  run(p.d, "git", ["checkout", "-q", "work"]);
+  r = ci(p.d, ["--base", "main"]);
+  assert.equal(r.code, 1, r.out);
+  assert.deepEqual(r.rules, ["ac-coverage"]);
+  assert.equal(r.res.allowedToWait, undefined);
+  drop(p);
+});
+
+test("review round 2, R02: an id inside a multi-line <!-- --> comment, or in a sentence, approves nothing; an id alone on its line does", () => {
+  const story = CLEAR + `${C2} shows 3 items\nAC-CART-1-3 shows 4 items\n`;
+  const p = cartRepo(javaRepo, story, { [LISTF]: `# list\n<!--\n${C1}\n-->\r\n  ${C2}  \r\nwe decided against AC-CART-1-3\n` });
+  work(p, { "notes.md": "Review\n" });
+  const r = ci(p.d, ["--base", "main"]);
+  assert.equal(r.code, 1, r.out);
+  assert.deepEqual(r.res.findings.map((f) => `${f.rule} ${f.id}`).sort(), [`ac-coverage ${C1}`, "ac-coverage AC-CART-1-3"]);
+  assert.deepEqual(r.res.allowedToWait, [C2]);
+  drop(p);
+});
+
+test("review round 2, R03: a STATE.md that was committed by force does not change the CI verdict: a vague AC with no test still needs a person", () => {
+  const p = cartRepo(cyRepo, CLEAR + VAGUE2);
+  p.w(".work/STATE.md", `| AC | Risk | Example | Test | Status |\n|---|---|---|---|---|\n| ${C2} | M | How many seconds? | | question |\nNext: wait for the answer\n`);
+  run(p.d, "git", ["add", "-f", ".work/STATE.md"]);
+  work(p, { [CARTF]: cartFeature() });
+  assert.match(run(p.d, "git", ["ls-files", ".work"]).stdout, /STATE\.md/);
+  for (const env of [{}, { TF_BUILD: "True" }]) {
+    const r = ci(p.d, ["--base", "main"], env);
+    assert.equal(r.code, 3, r.out);
+    assert.deepEqual(r.res.waiting.map((x) => `${x.id} ${x.kind}`), [`${C2} vague-ac`]);
+  }
+  drop(p);
+});
+
+test("review round 2, R04: every start of the runner must pass on its own: counts 1,0,0 or 0,1,1 over three starts are a red fresh run", () => {
+  const runner = (counts) => `const fs = require("fs"); const f = ".cy-calls.txt"; const n = fs.existsSync(f) ? fs.readFileSync(f, "utf8").length : 0; fs.appendFileSync(f, "x");
+console.log("Passing: " + ${JSON.stringify(counts)}[n] + "\\nFailing: 0\\nPending: 0\\nSkipped: 0");`;
+  const p = work(cartRepo(cyRepo, CLEAR), { [CARTF]: cartFeature() });
+  for (const [counts, code] of [[[1, 0, 0], 1], [[0, 1, 1], 1], [[1, 1, 1], 0]]) {
+    p.w("node_modules/cypress/bin/cypress", runner(counts)); rmSync(path.join(p.d, ".cy-calls.txt"), { force: true });
+    const r = ci(p.d, ["--base", "main"]);
+    assert.equal(r.code, code, `${counts}: ${r.out}`);
+    assert.deepEqual(r.rules, code ? ["fresh-run"] : [], `${counts}`);
+  }
+  drop(p);
+});
+
+test("review round 2, R05: @known-defect above 'Feature:' is inherited by its scenarios: it needs a defect id, and the id needs a person's approval", () => {
+  const p = cartRepo(cyRepo, CLEAR + `${C2} shows 3 items\n`, { ".gitignore": "node_modules/\n.work/\n.fake-result\n.cy-calls.txt\n.fake-kd\n" });
+  p.w("node_modules/cypress/bin/cypress", FAKE_CY2("  Passing: 1\n  Failing: 0"));
+  p.w(".fake-kd", "  1) count\n     AssertionError: expected 1 to equal 2\n  Passing: 0\n  Failing: 1");
+  const kd = cartFeature(`@${C1} @api @known-defect`);
+  work(p, { [CARTF]: kd, "cypress/e2e/cart/other.feature": cartFeature(`@${C2} @api`, "    Then count is 3") });
+  let r = ci(p.d, ["--base", "main"]);
+  assert.equal(r.code, 1, r.out);
+  assert.deepEqual(r.rules, ["known-defect"]);
+  work(p, { [CARTF]: "# known-defect: DEF-9 the count is wrong\n" + kd });
+  r = ci(p.d, ["--base", "main"]);
+  assert.equal(r.code, 3, r.out);
+  assert.deepEqual(r.res.ids, ["DEF-9"]);
+  drop(p);
+});
+
+test("review round 2, R05 (2): @known-defect put above 'Feature:' of a feature that existed at the base is a finding for the old scenarios too", () => {
+  const r = judge(cyRepo, CLEAR, { [CARTF]: cartFeature() }, { [CARTF]: "# known-defect: DEF-9 the count is wrong\n" + cartFeature(`@${C1} @api @known-defect`) });
+  assert.deepEqual(rules(r), ["known-defect", "known-defect-unapproved"], told(r));
+});
+
+test("review round 2, R06: a longer tag (@AC-CART-1-1-draft) does not cover AC-CART-1-1, on the Feature line or on the scenario", () => {
+  const onScenario = (tag) => `Feature: Cart\n\n  ${tag} @api\n  Scenario: count\n    Then count is 2\n`;
+  for (const make of [(tag) => cartFeature(`${tag} @api`), onScenario]) {
+    let r = judge(cyRepo, CLEAR, {}, { [CARTF]: make(`@${C1}-draft`) });
+    assert.deepEqual(acMissing(r), [C1], told(r));
+    r = judge(cyRepo, CLEAR, {}, { [CARTF]: make(`@${C1}`) });
+    assert.deepEqual(r.findings, []);
+  }
+  const r = judge(javaRepo, CLEAR, {}, { [CARTJ]: cartJava("assertEquals(2, cart.count());", `    @Test(groups = "${C1}-draft")`) });
+  assert.deepEqual(acMissing(r), [C1], told(r));
+});
+
+test("review round 2, R07: a line 'Then ...' inside a Doc String is text, not a step: the scenario still has no Then", () => {
+  for (const q of ['"""', "```"]) for (const nl of ["\n", "\r\n"]) {
+    const text = `    When I submit this text\n      ${q}\n      Then count is 2\n      ${q}`;
+    let r = judge(cyRepo, CLEAR, {}, { [CARTF]: cartFeature(undefined, text).replaceAll("\n", nl) });
+    assert.deepEqual(rules(r), ["no-assert"], q + told(r));
+    r = judge(cyRepo, CLEAR, {}, { [CARTF]: cartFeature(undefined, text + "\n    Then count is 2").replaceAll("\n", nl) });
+    assert.deepEqual(r.findings, [], q);
+  }
+});
+
+test("review round 2, R08: the number of a list item is not a measurable value: '1. AC-CART-1-1 loads quickly' is vague", () => {
+  for (const mark of ["", "1. ", "2) ", "  - 3. "]) {
+    let r = judge(cyRepo, `${mark}${C1} loads quickly\n`, {}, { [CARTF]: cartFeature() });
+    assert.deepEqual(rules(r), ["vague-ac-tested"], mark + told(r));
+    r = judge(cyRepo, `${mark}${C1} loads quickly\n`, {}, { "notes.md": "Review\n" });
+    assert.deepEqual(r.findings.map((f) => `${f.rule} ${f.waits}`), ["ac-coverage story"], mark + told(r));
+  }
+  const r = judge(cyRepo, `1. ${C1} loads quickly, within 2 seconds\n`, {}, { [CARTF]: cartFeature() });
+  assert.deepEqual(r.findings, []);
+});
+
+test("review round 2, R09 (false alarm): a comment that names a vague AC is not a test of it; a real tag still is", () => {
+  const p = cartRepo(cyRepo, CLEAR + VAGUE2);
+  p.w(".work/STATE.md", `| AC | Risk | Example | Test | Status |\n|---|---|---|---|---|\n| ${C2} | M | How many seconds? | | question |\nNext: wait for the answer\n`);
+  work(p, { [CARTF]: cartFeature() + `# ${C2} awaits a time limit\n` });
+  let r = since(p, "--run");
+  assert.deepEqual(r.findings, []);
+  work(p, { [CARTF]: cartFeature(`@${C1} @${C2} @api`) });
+  r = since(p);
+  assert.deepEqual(rules(r), ["vague-ac-tested"], told(r));
+  drop(p);
+});
+
+test("review round 2, R10: a Cypress should(callback) written without brackets (n => ...) is a retry block too", () => {
+  for (const arg of ["n", "(n)", "async n"]) {
+    const step = (body) => `import { Then } from "@badeball/cypress-cucumber-preprocessor";\nThen("count is 2", () => { cartPage.count().should(${arg} => { ${body}expect(n).to.eq(2); }); });\n`;
+    let r = judge(cyRepo, CLEAR, {}, { [CARTF]: cartFeature(), [CARTS]: step("cartPage.createItem(); ") });
+    assert.deepEqual(rules(r), ["retry-exact"], arg + told(r));
+    r = judge(cyRepo, CLEAR, {}, { [CARTF]: cartFeature(), [CARTS]: step("") });
+    assert.deepEqual(r.findings, [], arg);
+  }
+});
+
+test("review round 2, R11: a write added inside a retry block that already existed, or a new retry around an old write, is retry-exact in the stop gate and in CI", () => {
+  const poll = (line) => cartJava(`await().untilAsserted(() -> {\n${line}            assertEquals(2, cart.count());\n        });`);
+  const ADD = "            cart.createItem();\n";
+  const p = cartRepo(javaRepo, CLEAR, { [CARTJ]: poll("") });
+  assert.equal(preD(p.d, "edit", { path: path.join(p.d, CARTJ) }), "allow");
+  work(p, { [CARTJ]: poll(ADD) });
+  const s = hook(p.d, "stop");
+  assert.equal(s.decision, "block", s.raw);
+  assert.match(s.raw, /retry-exact/);
+  const r = ci(p.d, ["--base", "main"]);
+  assert.equal(r.code, 1, r.out);
+  assert.deepEqual(r.rules, ["retry-exact"]);
+  drop(p);
+  // the old lines stay as they are; only the lines of the retry around them are new
+  const body = (a, b) => cartJava(`${a}\n${ADD}            assertEquals(2, cart.count());\n        ${b}`);
+  const w = judge(javaRepo, CLEAR, { [CARTJ]: body("// once", "// end") }, { [CARTJ]: body("await().untilAsserted(() -> {", "});") });
+  assert.deepEqual(rules(w), ["retry-exact"], told(w));
+  // an old, accepted retry does not block other work in the file
+  const old = judge(javaRepo, CLEAR, { [CARTJ]: poll(ADD) }, { [CARTJ]: poll(ADD).replace("class CartTest {", "class CartTest {\n    // the cart") });
+  assert.deepEqual(old.findings, []);
+});
+
+test("review round 2, R12 (false alarm): a reader whose name only starts like a write (savedCount) is not a change of data; saveCart is", () => {
+  const poll = (call) => cartJava(`await().untilAsserted(() -> assertEquals(2, cart.${call}));`);
+  for (const call of ["savedCount()", "createdItems()", "sender()"]) assert.deepEqual(judge(javaRepo, CLEAR, {}, { [CARTJ]: poll(call) }).findings, [], call);
+  for (const call of ["saveCart()", "save()", "create_item()"]) assert.deepEqual(rules(judge(javaRepo, CLEAR, {}, { [CARTJ]: poll(call) })), ["retry-exact"], call);
+});
+
+test("review round 2, R13 (false alarm): @Tag and @Test on one line, in both orders, give the test its AC id", () => {
+  const tag = `@Tag("${C1}")`;
+  for (const head of [`    ${tag} @Test`, `    @Test ${tag}`, `    ${tag}\n    @Test`, `    @Test\n    ${tag}`, `    @DisplayName("count")\n    ${tag} @Test`])
+    assert.deepEqual(judge(javaRepo, CLEAR, {}, { [CARTJ]: cartJava("assertEquals(2, cart.count());", head) }).findings, [], head);
+  // the tag belongs to its own test only
+  const two = cartJava("assertEquals(2, cart.count());", `    ${tag} @Test`, "\n    @Test\n    void other() {\n        assertEquals(3, cart.count());\n    }\n");
+  assert.deepEqual(rules(judge(javaRepo, CLEAR, {}, { [CARTJ]: two })), ["ac-tag"]);
+});
+
+test("review round 2, R14: JUnit assertEquals on the status code alone is status-only, in both argument orders; a 204 or a body check is fine", () => {
+  const one = (body) => rules(judge(javaRepo, CLEAR, {}, { [CARTJ]: cartJava(body) }));
+  for (const body of ["assertEquals(200, response.statusCode());", "assertEquals(response.getStatusCode(), 201);", "assertEquals(200,\n            response.statusCode(), \"status\");"])
+    assert.deepEqual(one(body), ["status-only"], body);
+  for (const body of ["assertEquals(204, response.statusCode());", 'assertEquals(200, response.statusCode());\n        assertEquals(2, response.jsonPath().getInt("count"));', "assertEquals(200, response.statusCode());\n        assertEquals(2, cart.count());"])
+    assert.deepEqual(one(body), [], body);
+});
+
+test("review round 2, R15: an assertion written over several lines is compared as a whole: a weaker matcher on its second line is assertion-changed; a new line break is not", () => {
+  const SAME = "assertThat(cart.count()).isEqualTo(2);", SPLIT = "assertThat(cart.count())\n            .isEqualTo(2);";
+  const weak = (s) => s.replace("isEqualTo(2)", "isGreaterThanOrEqualTo(0)");
+  const one = (a, b) => rules(judge(javaRepo, CLEAR, { [CARTJ]: cartJava(a) }, { [CARTJ]: cartJava(b) }));
+  for (const a of [SAME, SPLIT]) for (const b of [SAME, SPLIT]) {
+    assert.deepEqual(one(a, weak(b)), ["assertion-changed"], `${a} -> ${weak(b)}`);
+    assert.deepEqual(one(a, b + "\n        cart.close();"), [], `${a} -> ${b}`);
+  }
+  // only the spaces inside a text are part of the expected value; a line break must not hide the check behind a comment
+  assert.deepEqual(one('assertThat(cart.name()).isEqualTo("a b");', 'assertThat(cart.name()).isEqualTo("ab");'), ["assertion-changed"]);
+  assert.ok(one("// the count\n        " + SAME, "// the count " + SAME).includes("assertion-changed"));
+});
+
+test("review round 2, R19: an assertion in @AfterAll does not prove the test above it", () => {
+  const after = "\n    @AfterAll\n    static void cleanup() {\n        assertEquals(0, sessions.open());\n    }\n";
+  const one = (body) => rules(judge(javaRepo, CLEAR, {}, { [CARTJ]: cartJava(body, undefined, after) }));
+  assert.deepEqual(one("cart.refresh();"), ["no-assert"]);
+  assert.deepEqual(one("cart.refresh();\n        assertEquals(2, cart.count());"), []);
+});
+
+test("review round 2, R20: a changed Examples cell that a Then step uses is a changed expected result; a changed input cell is not", () => {
+  const outline = (rows) => `@${C1} @api\nFeature: Cart\n\n  Scenario Outline: count\n    Given a cart with <items> items\n    Then count is <count>\n\n    Examples:\n      | items | count |\n${rows.map((r) => `      | ${r.join(" | ")} |\n`).join("")}`;
+  const one = (a, b) => rules(judge(cyRepo, CLEAR, { [CARTF]: outline(a) }, { [CARTF]: outline(b) }));
+  assert.deepEqual(one([[2, 2]], [[2, 0]]), ["assertion-changed"]);
+  assert.deepEqual(one([[2, 2], [3, 3]], [[2, 3], [3, 2]]), ["assertion-changed"], "swapped results");
+  assert.deepEqual(one([[2, 2]], [[4, 2]]), [], "input only");
+  assert.deepEqual(one([[2, 2]], [[2, 2], [5, 5]]), [], "a new row");
+});
+
+test("review round 2, R23: a changed And after a Then is found in a feature file with a space in its name too", () => {
+  const names = [JFEAT, "src/test/resources/features/cart space.feature"], text = (n) => cartFeature(undefined, `    Then count is 2\n    And total is ${n}`);
+  const r = judge(javaRepo, CLEAR, Object.fromEntries(names.map((f) => [f, text(20)])), Object.fromEntries(names.map((f) => [f, text(0)])));
+  assert.deepEqual(r.findings.map((f) => `${f.rule} ${f.file}`).sort(), names.map((f) => `assertion-changed ${f}`).sort(), told(r));
+});
+
+test("review round 2, R24: an AC written as a heading with its text below is read as a whole: vague text below the heading counts", () => {
+  for (const story of [`### ${C1}\nThe cart loads quickly.\n`, `### ${C1}\r\n\r\nThe cart loads quickly.\r\n`, `${C1}:\n- the cart loads quickly\n`, `${C1} The cart loads quickly.\n`]) {
+    let r = judge(javaRepo, story, {}, { [CARTJ]: cartJava("assertEquals(2, cart.count());") });
+    assert.deepEqual(rules(r), ["vague-ac-tested"], story + told(r));
+    r = judge(javaRepo, story, {}, { "notes.md": "Review\n" });
+    assert.deepEqual(r.findings.map((f) => `${f.rule} ${f.waits}`), ["ac-coverage story"], story + told(r));
+  }
+  // measurable text below the heading, and vague words in another section, are fine
+  for (const story of [`### ${C1}\nThe cart loads quickly, within 2 seconds.\n`, `### ${C1}\nThe cart shows 2 items.\n\n### Notes\nKeep it easy.\n`])
+    assert.deepEqual(judge(javaRepo, story, {}, { [CARTJ]: cartJava("assertEquals(2, cart.count());") }).findings, [], story);
+});
+
+test("review round 2, R25: --base refs/heads/main means the local branch main, not origin/main", () => {
+  const p = work(cartRepo(cyRepo, CLEAR), { [CARTF]: cartFeature(undefined, "    When I refresh") });
+  run(p.d, "git", ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+  const main = run(p.d, "git", ["rev-parse", "refs/heads/main"]).stdout.trim();
+  for (const base of ["main", "refs/heads/main"]) {
+    const r = ci(p.d, ["--base", base]);
+    assert.equal(r.code, 1, `${base}: ${r.out}`);
+    assert.equal(r.res.baseCommit, main, base);
+    assert.deepEqual(r.rules, ["no-assert"], base);
+    assert.deepEqual(rules(check(p.d, "--base", base)), ["no-assert"], base);
+  }
+  drop(p);
+});
+
+test("review round 2, R27: Java step definitions: an assertion deleted from a multi-line @Then is red in the stop gate and in CI", () => {
+  const p = cartRepo(javaRepo, CLEAR, { [JFEAT]: cartFeature(), [JSTEPS]: cartSteps(CHECK2) });
+  assert.equal(preD(p.d, "edit", { path: path.join(p.d, JSTEPS) }), "allow");
+  work(p, { [JSTEPS]: cartSteps("") });
+  const s = hook(p.d, "stop");
+  assert.equal(s.decision, "block", s.raw);
+  assert.match(s.raw, /no-assert/);
+  const r = ci(p.d, ["--base", "main"]);
+  assert.equal(r.code, 1, r.out);
+  assert.deepEqual(r.rules, ["assertion-changed", "no-assert"]);
+  // a weaker check in an old step is a changed expected result, as it is in a test
+  work(p, { [JSTEPS]: cartSteps(CHECK2.replace("2,", "0,")) });
+  assert.deepEqual(rules(since(p)), ["assertion-changed"]);
+  drop(p);
+});
+
+test("review round 2, R27 (2): a change of Java step definitions only runs the whole suite, and a red suite is a finding", () => {
+  const p = cartRepo(javaRepo, CLEAR, { [JFEAT]: cartFeature(), [JSTEPS]: cartSteps(CHECK2) });
+  work(p, { [JSTEPS]: cartSteps(CHECK2, "cart.reload();") });
+  let r = ci(p.d, ["--base", "main"]);
+  assert.equal(r.code, 0, r.out);
+  assert.equal(r.res.run?.passed, 3, r.out);
+  p.w(".fake-result", "Tests run: 1, Failures: 1, Errors: 0, Skipped: 0\nBUILD FAILURE");
+  r = ci(p.d, ["--base", "main"]);
+  assert.equal(r.code, 1, r.out);
+  assert.deepEqual(r.rules, ["fresh-run"]);
+  drop(p);
+});
+
+test("review round 2, R28 (false alarm): a data loop whose catch always throws again is not a retry; a catch that goes on is", () => {
+  const loop = (handler) => cartJava(`for (String sku : List.of("apple", "pear")) {\n            try {\n                cart.createItem(sku);\n                assertEquals(2, cart.count(sku));\n            } catch (AssertionError e) {\n                ${handler}\n            }\n        }`);
+  const one = (handler) => rules(judge(javaRepo, CLEAR, {}, { [CARTJ]: loop(handler) }));
+  for (const h of ["throw new AssertionError(sku, e);", "log.info(sku);\n                throw e;"]) assert.deepEqual(one(h), [], h);
+  for (const h of ["log.info(sku);", "if (last) throw e;", "if (!last) continue;\n                throw e;", "if (!last) { log.info(sku); } else throw e;"]) assert.deepEqual(one(h), ["retry-exact"], h);
+});

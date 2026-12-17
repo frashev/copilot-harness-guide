@@ -23,7 +23,8 @@
 // Exit codes: 0 passed. 1 failed. 2 no verdict: wrong usage or unknown base. 3 needs-human: every open finding waits
 // on a person: a known-defect id that no person approved yet, or an AC that the story leaves vague and that has no
 // test (the person's change must be on the base first). A pipeline is red on 1, 2, 3.
-// .work/ is git-ignored, so a pipeline checkout has no .work/STATE.md: an AC id that a person listed in
+// .work/ is git-ignored, so a pipeline checkout has no .work/STATE.md, and one that somebody committed is ignored
+// (a local file that is not committed counts as in the session): an AC id that a person listed in
 // stories/approved-exceptions.md may wait here without a STATE.md row.
 // In Azure DevOps (TF_BUILD=True) the result also goes to the pipeline UI with ##vso logging commands.
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -79,8 +80,9 @@ if (!base) {
   else if (commitOf("origin/main")) { base = "origin/main"; why = "the default"; }
   else noVerdict("No base to compare with: no --base, no pull request target branch, and origin/main does not exist here. Pass the branch you merge into, for example --base origin/main (fetch it first).");
   if (target && !/^(refs\/|origin\/)/.test(base)) base = "origin/" + base;
+  // Only the name from Azure DevOps is translated. A ref given with --base is used as it is: refs/heads/main is the local branch.
+  if (base.startsWith("refs/heads/")) base = "origin/" + base.slice("refs/heads/".length);
 }
-if (base.startsWith("refs/heads/")) base = "origin/" + base.slice("refs/heads/".length);
 const baseCommit = commitOf(base);
 if (!baseCommit) noVerdict(`The base "${base}" (${why}) is not a commit in this repository, so nothing can be compared. Fetch it (pipeline: checkout with fetchDepth 0) or pass an existing ref with --base.`);
 const head = commitOf("HEAD");
@@ -112,9 +114,16 @@ if (checkText === null || cfgText === null) {
 let baseCfg = {}; try { baseCfg = JSON.parse(cfgText); } catch { /* the check reports a broken config */ }
 const checkFile = path.join(tmp, "framework-check.mjs"), cfgFile = path.join(tmp, "kit.config.json");
 writeFileSync(checkFile, checkText); writeFileSync(cfgFile, cfgText);
+// The approvals too: the list as it is on the base NOW. An id that a person took off the list no longer counts,
+// also when the work branch still has the old list.
+const approvedFile = baseCfg.approvedFile ?? `${baseCfg.storiesDir ?? "stories/"}approved-exceptions.md`;
+const approvedCopy = path.join(tmp, "approved-exceptions.md");
+writeFileSync(approvedCopy, show(approvedFile) ?? "");
 
 // ---------- run the check from the base, always with a fresh test run ----------
-const r = spawnSync(process.execPath, [checkFile, "--config", cfgFile, "--base", start, "--run", "--repeat", String(repeat), "--json"], { encoding: "utf8", maxBuffer: 64 << 20 });
+// .work/STATE.md is a local session file. In a pipeline, or when it was committed, it must not change the verdict.
+const noState = azure || Boolean((git("ls-files", "--", ":(icase).work/STATE.md").stdout ?? "").trim());
+const r = spawnSync(process.execPath, [checkFile, "--config", cfgFile, "--base", start, "--run", "--repeat", String(repeat), "--json", ...(noState ? ["--ci"] : []), "--approved", approvedCopy], { encoding: "utf8", maxBuffer: 64 << 20 });
 cleanTmp();
 let res = null; try { res = JSON.parse(r.stdout); } catch { /* finding below */ }
 const findings = Array.isArray(res?.findings) ? res.findings.slice() : [];
@@ -129,10 +138,9 @@ if (run && !(run.passed > 0) && !(run.knownDefect?.failed > 0) && !findings.some
   addFinding("fresh-run", `fresh run: passed=${run.passed}. A run where 0 tests ran is not a pass.`);
 
 // ---------- the verdict ----------
-const approvedFile = baseCfg.approvedFile ?? `${baseCfg.storiesDir ?? "stories/"}approved-exceptions.md`;
-// A checkout in a pipeline has no .work/STATE.md (.work/ is git-ignored), so no AC can have a "later: <reason>" row there.
+// Without a .work/STATE.md (a pipeline never uses one) no AC can have a "later: <reason>" row.
 // An AC id that a person listed in the approved file may wait without that row: the committed list is the authority.
-// (The check reads the list as it is on the base: a change to that file inside the work is a "protected" finding.)
+// (The list is read from the base: a change to that file inside the work is a "protected" finding.)
 const isListed = (f) => f.rule === "ac-coverage" && f.listed === true && Boolean(f.id);
 const allowedToWait = [...new Set(findings.filter(isListed).map((f) => f.id))];
 for (let i = findings.length - 1; i >= 0; i--) if (isListed(findings[i])) findings.splice(i, 1);
