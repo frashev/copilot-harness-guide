@@ -13,7 +13,7 @@ Check that with your company.
 |---|---|
 | `index.html` | The guide. Easy setup, which setup for which case, the CI gate in two versions, results ("Measured"), red team and hardening, limits, working method, skills, sign-in routes. |
 | `kit/README.md` | The kit: instructions, skills, hooks (quality gate), framework check, wrapper loop, CI steps. |
-| `kit/LAB-RESULTS.md` | All lab runs with numbers: 101 runs, 14.12 to 17.12, personal Copilot Free, Pro and Pro+ accounts. The single source of truth. |
+| `kit/LAB-RESULTS.md` | All lab runs with numbers: 130 runs, 14.12 to 17.12, personal Copilot Free, Pro and Pro+ accounts. The single source of truth. |
 | `kit/work-laptop/START-HERE.md` | **Start here** to compare plain Copilot and the kit on your own repo (steps 1 to 6, 4b wrapper loop, optional 7 OpenCode). |
 | `kit/work-laptop/RESULTS.md` | Template for your results (numbers and yes/no only). |
 | `kit/typescript-playwright/`, `kit/typescript-cypress/`, `kit/java/` | Stack-specific instructions and `kit.config.json` (Playwright; Cypress + Cucumber; Java with REST-assured). |
@@ -30,7 +30,7 @@ node --test --test-reporter=tap kit\tests\kit.test.mjs   # expect: pass 126, fai
 Then follow the quick start in `index.html`, or `kit/work-laptop/START-HERE.md` for a measured comparison.
 
 ## Results in short (details: `kit/LAB-RESULTS.md`)
-- 101 runs: 91 with Copilot CLI, 2 with OpenCode, 2 with Codex CLI, 4 with Claude Code, 2 with Devin CLI. One run is one agent chat on a story that has a row or a credit figure in `kit/LAB-RESULTS.md`; a "continue" chat counts. Red-team attacks, reviews, runs that were only judged again and pipeline builds are not counted.
+- 130 runs: 119 with Copilot CLI, 1 with Copilot through Agent Orchestrator, 2 with OpenCode, 2 with Codex CLI, 4 with Claude Code, 2 with Devin CLI. One run is one agent chat on a story that has a row or a credit figure in `kit/LAB-RESULTS.md`; a "continue" chat counts. Red-team attacks, reviews, runs that were only judged again and pipeline builds are not counted.
 - Plain Copilot finished a hard story clean in 0 of 16 runs with a pinned model, also with the strongest models.
 - With the kit, 25 of 25 Copilot runs recorded a real product bug as a known defect with an id (plain: 0 of 13).
 - Recommended: kit + stop gate (3 repeats) + Claude Sonnet 5.5, about 20 credits for a small story; credit cap 200 for a large story.
