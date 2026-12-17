@@ -107,7 +107,10 @@ Hooks only guard the agent session. The CI step is what makes it binding. Only t
 - CLI: `copilot --agent ... ` with `--deny-tool "shell(git push)"`; `/context` to watch the budget; new chat via `continue <STORY-ID>`.
 
 ## Self-test (no model calls)
-`node --test kit/tests/kit.test.mjs` builds small temp repos and checks that each rule fires and that a clean change passes (86 tests).
+### Rule `retry-exact` (17.12)
+Found in a real run: asked for an exact count, the agent wrapped "create a record, then compare" in a retry, so a later try could hide a wrong count, and the gate passed it. Now rejected in all stacks: a retry block (`expect.poll`, `toPass`, Awaitility `until` / `untilAsserted`, a Cypress `should` callback, a `retry...` / `eventually...` helper) that also changes data, and a loop that acts and asserts inside `try/catch`. Still fine: a poll that only reads, auto-waiting checks, a data-driven loop. Turn off with `"retryExact": false`. Limit: data changes are recognised by method name (create, post, put, patch, delete, remove, insert, save, submit, send, `cy.request`).
+
+`node --test kit/tests/kit.test.mjs` builds small temp repos and checks that each rule fires and that a clean change passes (89 tests).
 
 See `LAB-RESULTS.md` for every run with numbers.
 

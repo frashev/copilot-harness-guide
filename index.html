@@ -23,7 +23,7 @@
 <li><b>Get the kit and test it</b><p>This step makes no Copilot call. Clone this repository, then run the kit's own tests.</p>
 <pre data-copy><code>cd copilot-harness-guide
 node --test --test-reporter=tap kit/tests/kit.test.mjs</code></pre>
-<p>Expected last lines: <code># pass 86</code> and <code># fail 0</code>. On Windows write the path as <code>kit\tests\kit.test.mjs</code>.</p></li>
+<p>Expected last lines: <code># pass 89</code> and <code># fail 0</code>. On Windows write the path as <code>kit\tests\kit.test.mjs</code>.</p></li>
 <li><b>Copy the kit into a branch of your test repository</b><p>Copy the content of <code>kit/common/</code> and of one stack folder into the repository root: <code>kit/typescript-playwright/</code>, <code>kit/typescript-cypress/</code> or <code>kit/java/</code>. Include the hidden <code>.github</code> folder. Add <code>.work/</code> to <code>.gitignore</code>. Then commit the kit files. The stop gate runs the committed copy of the check, not a copy the agent could change.</p></li>
 <li><b>Fill <code>kit.config.json</code></b><p>Set <code>specLocation</code> (where tests live), <code>allowedNewFiles</code>, <code>protected</code> (files only people may change), <code>testCommand</code> and <code>resultRegex</code>. Set <code>traceCommand</code> to <code>null</code> if you have no traceability script (a script that links each acceptance criterion to its test).</p>
 <pre data-copy><code>node scripts/kit/framework-check.mjs --all</code></pre>
