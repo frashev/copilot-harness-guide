@@ -5,12 +5,15 @@
 //   --all    check every spec, not only changed ones.
 //   --run    also run the changed specs fresh and require: >0 passed, 0 failed, 0 skipped, 0 flaky.
 //   --repeat run each changed spec N times (flakiness check, use in CI).
+//   --approved <file>  read the approved exceptions from this file (ci-check passes the list as it is on the target branch).
+//   --ci     CI mode: .work/STATE.md is ignored, also when somebody committed it.
 // Exit 0 = clean. Exit 1 = findings (printed one per line, or as JSON). Exit 2 = the base cannot be resolved (also a finding).
 // retry-exact (17.12): a retry block or a try/catch loop that changes data around a check.
 // Hardening 16.12 (reject examples A-F): see kit/README.md. Rules added: no-assert, hidden-work, swallow-failure,
 // known-defect-error, known-defect-unapproved; ac-coverage counts only tags in the head of a real test.
 // Review of the hardening (fix round 1): Hamcrest and REST-assured checks, helper names, locator actions, self-hiding
 // ignore files, XML comments in .jmx, a file with only known-defect tests: see kit/README.md.
+// Review round 2: whole assertion statements, Examples cells, step definitions, inherited tags: see kit/README.md.
 import { readFileSync, existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 
@@ -32,8 +35,8 @@ const norm = (p) => p.replace(/\\/g, "/");
 // File lists always with -z: a name with a non-ASCII letter or a space arrives as it is, not quoted.
 const gitz = (...a) => git(...a).split("\0").filter(Boolean).map(norm);
 
-let base = opt("--base", process.env.KIT_BASE || "HEAD");
-if (base.startsWith("refs/heads/")) base = "origin/" + base.slice("refs/heads/".length);
+// A given ref is used as it is: refs/heads/main is the local branch, never origin/main.
+const base = opt("--base", process.env.KIT_BASE || "HEAD");
 const findings = [];
 const add = (file, rule, msg, extra = {}) => findings.push({ file, rule, msg, ...extra });
 let specs = [], run = null;
@@ -55,16 +58,18 @@ if (sh("git", ["rev-parse", "--verify", "--quiet", `${base}^{commit}`]).status !
 
 // Human-owned list of approved exceptions (stories/ is protected, so the agent cannot add to it):
 // one id per line; a known-defect id, or an AC id that may wait as "later: <reason>" / "manual: <reason>".
+// Only a line that is just an id counts: an id in a <!-- comment --> or in a sentence approves nothing.
 const storiesDir = cfg.storiesDir ?? "stories/";
 const APPROVED = cfg.approvedFile ?? storiesDir + "approved-exceptions.md";
-const approved = new Set(!existsSync(APPROVED) ? [] : readFileSync(APPROVED, "utf8").split(/\r?\n/)
-  .filter((l) => !/^\s*(#|\/\/|<!--)/.test(l)).flatMap((l) => l.match(/[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+/g) ?? []));
+const approvedFrom = opt("--approved", APPROVED);
+const approved = new Set(!existsSync(approvedFrom) ? [] : lines(readFileSync(approvedFrom, "utf8").replace(/<!--[\s\S]*?(?:-->|$)/g, " "))
+  .map((l) => l.replace(/^[-*+]\s+/, "")).filter((l) => /^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+$/.test(l)));
 const isStory = (f) => f.startsWith(storiesDir) && f !== APPROVED;
 
 // .work/STATE.md rows, read by the header (columns: AC | [Risk |] Example | Test | Status).
 const STATE = ".work/STATE.md";
 const stateRows = () => {
-  if (!existsSync(STATE)) return null;
+  if (flag("--ci") || !existsSync(STATE)) return null;
   let cols = null; const rows = [];
   for (const l of readFileSync(STATE, "utf8").split(/\r?\n/)) {
     if (!l.trim().startsWith("|")) continue;
@@ -88,12 +93,26 @@ const vagueIds = () => {
   const wordRe = new RegExp(`\\b(${words.map((x) => x.replace(/[-.]/g, "\\$&")).join("|")})\\b`, "i");
   const idRe = new RegExp(cfg.acTag.replace(/^@/, ""));
   const out = new Set();
-  for (const f of gitz("ls-files", "-z", storiesDir).concat(gitz("ls-files", "-z", "--others", "--exclude-standard", storiesDir)).filter((x) => existsSync(x) && isStory(x)))
-    for (const l of readFileSync(f, "utf8").split(/\r?\n/)) {
-      const id = l.match(idRe)?.[0]; if (!id) continue;
-      const rest = l.replace(id, "").replace(/"[^"]*"|'[^']*'|`[^`]*`|\u201c[^\u201d]*\u201d/g, " QUOTED ");
-      if (wordRe.test(rest) && !/\d/.test(rest) && !/QUOTED/.test(rest)) out.add(id);
-    }
+  const item = (l) => l.replace(/^[\s>#*+-]*\d+[.)]\s+/, ""); // the number of a list item is not a measurable value
+  const level = (l) => l.match(/^\s*(#+)\s/)?.[1].length ?? 0; // of a Markdown heading, else 0
+  const isVague = (s) => {
+    const rest = s.replace(/"[^"]*"|'[^']*'|`[^`]*`|\u201c[^\u201d]*\u201d/g, " QUOTED ");
+    return wordRe.test(rest) && !/\d/.test(rest) && !/QUOTED/.test(rest);
+  };
+  for (const f of gitz("ls-files", "-z", storiesDir).concat(gitz("ls-files", "-z", "--others", "--exclude-standard", storiesDir)).filter((x) => existsSync(x) && isStory(x))) {
+    const all = readFileSync(f, "utf8").split(/\r?\n/);
+    all.forEach((l, i) => {
+      const id = l.match(idRe)?.[0]; if (!id) return;
+      const own = item(l).replace(id, ""), deep = level(l), below = [];
+      // The id is in a heading, or alone on its line: the text below belongs to it, up to the next id or section.
+      if (deep || !/[A-Za-z]/.test(own)) for (const next of all.slice(i + 1)) {
+        if (idRe.test(next) || (level(next) && (!deep || level(next) <= deep))) break;
+        if (!next.trim()) { if (!deep && below.length) break; continue; }
+        below.push(item(next));
+      }
+      if (isVague(own) || isVague([own, ...below].join("\n"))) out.add(id);
+    });
+  }
   return [...out];
 };
 
@@ -112,6 +131,11 @@ const isFeature = (f) => /\.feature$/i.test(f);
 const inScope = (f) => !/^(node_modules|\.work|test-results|playwright-report|target|build)\//.test(f);
 specs = changedSet.filter((f) => isSpec(f) && inScope(f));
 const code = changedSet.filter((f) => inScope(f) && (cfg.codeExtensions ?? []).some((e) => f.endsWith(e)));
+
+// A file with step definitions (@Given / @When / @Then methods, or the configured Then start), now or at the base.
+const STEP = /@(?:Given|When|Then|And|But)\s*\(/;
+const isStepFile = (f) => Boolean(cfg.thenStart) && (cfg.codeExtensions ?? []).some((e) => f.endsWith(e)) && !isFeature(f)
+  && [existsSync(f) ? readFileSync(f, "utf8") : "", sh("git", ["show", `${base}:${f}`]).stdout ?? ""].some((t) => STEP.test(t) || rx(cfg.thenStart).test(t));
 
 // ---------- rule: protected paths are human-owned (letter case does not matter: Windows opens KIT.CONFIG.JSON too) ----------
 const isProtected = (f) => (cfg.protected ?? []).some((p) => f.toLowerCase().startsWith(p.toLowerCase()));
@@ -148,28 +172,55 @@ for (const f of changedSet) {
 
 // Only new or changed lines are judged, so old accepted code does not block new work.
 // (--all and new files: every line.)
+// The hunks of a file: the old lines a..a+an-1 became the new lines b..b+bn-1. minus / plus = their text.
+// One file at a time, by its exact name: a space or a [ ] in the name changes nothing.
+const hunksOf = (f) => {
+  const out = [];
+  for (const l of git("--literal-pathspecs", "diff", "-U0", "--inter-hunk-context=0", "--no-renames", "--no-ext-diff", "--no-color", base, "--", f).split(/\r?\n/)) {
+    const m = l.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/);
+    if (m) out.push({ a: Number(m[1]), an: Number(m[2] ?? 1), b: Number(m[3]), bn: Number(m[4] ?? 1), minus: [], plus: [] });
+    else if (out.length && l[0] === "-") out[out.length - 1].minus.push(l);
+    else if (out.length && l[0] === "+") out[out.length - 1].plus.push(l);
+  }
+  return out;
+};
 const addedLines = (f) => {
   if (flag("--all") || untracked.has(f)) return null;
   const set = new Set();
-  for (const m of git("diff", "-U0", "--no-renames", base, "--", f).matchAll(/^@@ -\S+ \+(\d+)(?:,(\d+))? @@/gm)) {
-    const start = Number(m[1]), n = m[2] === undefined ? 1 : Number(m[2]);
-    for (let i = start; i < start + n; i++) set.add(i);
-  }
+  set.cuts = []; // lines were deleted after these lines, and nothing took their place
+  for (const h of hunksOf(f)) { if (!h.bn) set.cuts.push(h.b); for (let i = h.b; i < h.b + h.bn; i++) set.add(i); }
   return set;
+};
+// Did the change touch the lines from..to (a new line, or a deletion between them)?
+const touchedLines = (fresh, from, to) => {
+  if (!fresh || fresh.cuts.some((p) => from <= p && p < to)) return true;
+  for (let l = from; l <= to; l++) if (fresh.has(l)) return true;
+  return false;
 };
 
 // ---------- reading test code: comments, strings, test heads ----------
 // Same length as the input, so every index still points at the same place. Comments become spaces;
-// with strings=true the text inside quotes too (the quotes stay). Gherkin: only "#" comment lines.
+// with strings=true the text inside quotes too (the quotes stay). Gherkin: "#" comment lines and the text of Doc Strings.
 const strip = (text, f, strings) => {
-  if (isFeature(f)) return text.replace(/^[ \t]*#.*$/gm, (m) => " ".repeat(m.length));
+  if (isFeature(f)) {
+    let doc = null; // the delimiter of the open Doc String
+    return text.replace(/^.+$/gm, (l) => {
+      const q = l.match(/^\s*("""|```)/)?.[1];
+      if (doc ? q === doc : q) { doc = doc ? null : q; return l; }
+      return doc || /^[ \t]*#/.test(l) ? " ".repeat(l.length) : l;
+    });
+  }
   const out = text.split(""), n = text.length;
   const blank = (a, b) => { for (let k = a; k < b; k++) if (out[k] !== "\n" && out[k] !== "\r") out[k] = " "; };
   for (let i = 0; i < n;) {
     const c = text[i], d = text[i + 1];
     if (c === "/" && d === "/") { let j = text.indexOf("\n", i); if (j < 0) j = n; blank(i, j); i = j; }
     else if (c === "/" && d === "*") { let j = text.indexOf("*/", i + 2); j = j < 0 ? n : j + 2; blank(i, j); i = j; }
-    else if (c === '"' || c === "'" || c === "`") {
+    else if (/\.(java|kt|groovy)$/.test(f) && text.startsWith('"""', i)) { // a Java text block
+      let j = text.indexOf('"""', i + 3); if (j < 0) j = n;
+      if (strings) blank(i + 3, j);
+      i = j + 3;
+    } else if (c === '"' || c === "'" || c === "`") {
       let j = i + 1;
       while (j < n && text[j] !== c && (c === "`" || text[j] !== "\n")) { if (text[j] === "\\") j++; j++; }
       if (strings) blank(i + 1, Math.min(j, n));
@@ -180,6 +231,7 @@ const strip = (text, f, strings) => {
 };
 const GHERKIN_START = "^[ \\t]*(Scenario( Outline| Template)?|Example):";
 const bareAc = cfg.acTag ? cfg.acTag.replace(/^@/, "") : null;
+const ID_END = "(?![\\w-])"; // an id ends where the tag ends: AC-1-1-draft is not AC-1-1
 // Every test in a file: where it starts, its head (tag lines above + the start up to the body), its body, its name.
 // Only the head counts for tags: an AC id in a comment, in a string in the body or in step text proves nothing.
 const parseTests = (f, text) => {
@@ -193,6 +245,9 @@ const parseTests = (f, text) => {
     let from = s;
     if (!aboveRe) return from;
     const prev = starts[i - 1] ?? -1;
+    // annotations on the same line, before the start: @Tag("...") @Test
+    const line = text.lastIndexOf("\n", s - 1) + 1;
+    if (line > prev && line < s && aboveRe.test(text.slice(line, s))) from = line;
     for (;;) {
       const end = text.lastIndexOf("\n", from - 1);
       if (end <= prev) break;
@@ -203,14 +258,23 @@ const parseTests = (f, text) => {
     return from;
   });
   // Gherkin: tags on the lines above "Feature:" are inherited by every scenario of the file (as Cucumber does).
-  const lead = feature ? clean.match(/^((?:[ \t]*(?:@.*)?\r?\n)*)[ \t]*Feature:/)?.[1] ?? "" : "";
+  const lead = feature ? clean.match(/^(\uFEFF?(?:[ \t]*(?:@.*)?\r?\n)*)[ \t]*Feature:/)?.[1] ?? "" : "";
+  const kdLead = Boolean(lead && cfg.knownDefectStart && rx(cfg.knownDefectStart).test(lead));
+  // Tags for the whole file in the configured describe block, read up to the end of its last id.
+  const tagBlock = cfg.fileTagBlock ? new RegExp(cfg.fileTagBlock).exec(clean) : null;
+  const fileIds = !tagBlock ? [] : (tagBlock[0] + clean.slice(tagBlock.index + tagBlock[0].length).match(/^[\w-]*/)[0]).match(new RegExp(bareAc + ID_END, "g")) ?? [];
   const tests = starts.map((s, i) => {
     const from = froms[i], next = froms[i + 1] ?? text.length;
     const windowEnd = Math.min(next, s + (cfg.tagWindow ?? 400));
-    let headEnd = feature ? s : windowEnd;
-    if (!feature && cfg.headEnd) { const m = rx(cfg.headEnd).exec(skel.slice(s, next)); if (m) headEnd = s + m.index + m[0].length; }
+    let headEnd = feature ? s : windowEnd, end = next;
+    if (!feature && cfg.headEnd) {
+      const m = rx(cfg.headEnd).exec(skel.slice(s, next));
+      if (m) headEnd = s + m.index + m[0].length;
+      // A method ends at its own closing brace: an @AfterAll below it is not part of the test.
+      if (m && skel[headEnd - 1] === "{") { const c = closeOf(skel, headEnd - 1, "{", "}"); if (c > 0 && c < next) end = c + 1; }
+    }
     const head = lead + clean.slice(from, headEnd);
-    const acRe = bareAc ? new RegExp(feature ? "@" + bareAc : cfg.acTagInHead ?? cfg.acTag, "g") : null;
+    const acRe = bareAc ? new RegExp(feature ? `@${bareAc}(?![^\\s@])` : `(?:${cfg.acTagInHead ?? cfg.acTag})${ID_END}`, "g") : null;
     const ids = acRe ? [...head.matchAll(acRe)].map((m) => (m[1] ?? m[0]).match(new RegExp(bareAc))?.[0]).filter(Boolean) : [];
     const lineEnd = text.indexOf("\n", s) < 0 ? text.length : text.indexOf("\n", s);
     const name = feature ? clean.slice(s, lineEnd).replace(/^[^:]*:\s*/, "").trim()
@@ -219,9 +283,9 @@ const parseTests = (f, text) => {
     // The known-defect marker sits at the test start (Playwright test.fail) or in the tag lines (Cucumber, JUnit: above OR below @Test).
     const kdAt = cfg.knownDefectStart && rx(cfg.knownDefectStart).test(aboveRe ? clean.slice(from, windowEnd) : clean.slice(s, s + 40));
     const kdBody = !feature && cfg.knownDefectBody ? rx(cfg.knownDefectBody).exec(skel.slice(headEnd, next)) : null;
-    return { s, from, next, headEnd, head, ids, name, kd: Boolean(kdAt || kdBody), kdBodyAt: kdBody ? headEnd + kdBody.index : null };
+    return { s, from, next, end, headEnd, head, ids, name, kd: Boolean(kdAt || kdBody || kdLead), kdBodyAt: kdBody ? headEnd + kdBody.index : null };
   });
-  return { clean, skel, tests };
+  return { clean, skel, tests, fileIds, kdLead, leadEnd: lead.length };
 };
 
 // ---------- example A: no proof. What in a test body can really fail? ----------
@@ -310,6 +374,17 @@ const noProof = (cl, sk, knownDefect) => {
   return trivial ? "its only checks cannot fail (a literal against a literal, a value against itself, toBeTruthy/toBeDefined, any status below 600, an assertion with no matcher, or a check inside an empty catch)" : "it has no assertion";
 };
 
+// JUnit / TestNG: assertEquals(200, response.statusCode()) in either order (a 204 has no body), and no other real check.
+const onlyStatusEquals = (cl, sk) => {
+  let n = 0;
+  for (const m of sk.matchAll(/\bassertEquals\s*\(/g)) {
+    const open = m.index + m[0].length - 1, end = closeOf(sk, open); if (end < 0) continue;
+    const args = argsOf(sk, cl, open, end).slice(0, 2).map(squeeze);
+    if (args.some((x) => /^2(?!04)\d\d$/.test(x)) && args.some((x) => /\b(?:getStatusCode|statusCode)\(\)$/.test(x))) n++;
+  }
+  return n > 0 && checksIn(cl, sk).real === n;
+};
+
 // Only new or changed heads are judged for approval; the base version tells whether a test already existed.
 const baseTestsCache = {};
 const baseTests = (f) => (baseTestsCache[f] ??= (() => { const r = sh("git", ["show", `${base}:${f}`]); return r.status === 0 ? parseTests(f, r.stdout ?? "").tests : []; })());
@@ -332,13 +407,14 @@ for (const f of specs) {
       add(`${f}:${ln(m.index)}`, "helper-in-spec", "helper defined inside a spec. Reuse an existing step/client/fixture, or add a new one in the framework's step place.");
   }
   // every test carries an AC tag (and a type tag if configured), in its head
-  const { clean, skel, tests } = parseTests(f, text);
-  const fileLevelTag = cfg.fileTagBlock && new RegExp(cfg.fileTagBlock).test(clean);
-  tests.forEach((t, i) => {
+  const { clean, skel, tests, fileIds, kdLead, leadEnd } = parseTests(f, text);
+  const fileLevelTag = fileIds.length > 0;
+  tests.forEach((t) => {
     const s = t.s, at = `${f}:${ln(s)}`;
-    if (t.kd && (isNew(s) || anyNew(t.from, t.headEnd) || (t.kdBodyAt !== null && isNew(t.kdBodyAt)))) {
+    if (t.kd && (isNew(s) || anyNew(t.from, t.headEnd) || (kdLead && anyNew(0, leadEnd)) || (t.kdBodyAt !== null && isNew(t.kdBodyAt)))) {
       // The annotation may be a comment (Java, Gherkin), so it is read from the raw text.
-      const block = text.slice(t.from, t.next);
+      // A tag above "Feature:" is inherited by every scenario, and so is the annotation next to it.
+      const block = text.slice(t.from, t.next) + (kdLead ? "\n" + text.slice(0, leadEnd) : "");
       const m = rx(cfg.knownDefectAnnotation).exec(block);
       if (!m)
         add(at, "known-defect", t.kdBodyAt !== null
@@ -360,13 +436,13 @@ for (const f of specs) {
     if (hasAc && isFeature(f)) {
       if (!/^[ \t]*Then\b/m.test(clean.slice(s, t.next))) add(at, "no-assert", "scenario has no Then step, so it proves nothing. Add the expected result from the AC as a Then step.");
     } else if (hasAc && cfg.noAssert) {
-      const why = noProof(clean.slice(t.headEnd, t.next), skel.slice(t.headEnd, t.next), t.kd);
+      const why = noProof(clean.slice(t.headEnd, t.end), skel.slice(t.headEnd, t.end), t.kd);
       if (why) add(at, "no-assert", `the test proves nothing: ${why}. Assert the exact expected value from the AC.`);
     }
     // API test that proves only a success status, nothing about the body or schema
     if (cfg.statusOnly) {
-      const block = text.slice(s, tests[i + 1]?.s ?? text.length);
-      if (rx(cfg.statusOnly.status).test(block) && !rx(cfg.statusOnly.body).test(block))
+      const block = text.slice(s, t.end);
+      if ((rx(cfg.statusOnly.status).test(block) || onlyStatusEquals(clean.slice(t.headEnd, t.end), skel.slice(t.headEnd, t.end))) && !rx(cfg.statusOnly.body).test(block))
         add(at, "status-only", "the test checks only the status code. Also assert the body fields or the schema that the AC names.");
     }
   });
@@ -377,44 +453,61 @@ for (const f of [...new Set(specs.concat(code))]) {
   if (isFeature(f)) continue;
   const text = readFileSync(f, "utf8"), fresh = addedLines(f);
   const ln = (idx) => text.slice(0, idx).split("\n").length, isNew = (idx) => !fresh || fresh.has(ln(idx));
+  const touched = (a, b) => touchedLines(fresh, ln(a), ln(b));
   const clean = strip(text, f, false), skel = strip(text, f, true);
   // Example C: code that swallows test failures (JUnit exception handler / interceptor, Cypress on("fail")).
   for (const r of cfg.forbiddenInCode ?? [])
     for (const m of clean.matchAll(new RegExp(r.re, "g"))) if (isNew(m.index)) add(`${f}:${ln(m.index)}`, r.id, r.why);
   // retry-exact (owner's examples A-D, 17.12): waiting for a value is honest; trying again with new data until the check fits is not.
   if (cfg.retryExact !== false) {
-    const MUTATE = /(?:\.\s*(?:create|post|put|patch|delete|remove|insert|save|submit|send)[A-Za-z0-9_]*\s*\(|\bcy\s*\.\s*request\s*\()/;
+    // The verb ends where the next word starts: saveCart( and save( write, savedCount( reads.
+    const MUTATE = /(?:\.\s*(?:create|post|put|patch|delete|remove|insert|save|submit|send)(?![a-z])[A-Za-z0-9_]*\s*\(|\bcy\s*\.\s*request\s*\()/;
     const CHECK = /\b(?:expect|assert[A-Za-z]*|should|verify[A-Za-z]*)\s*\(|\.\s*(?:statusCode|body)\s*\(/;
     const why = "a retry around a check also changes data, so a later try can hide a wrong result. Change the data once, outside the retry; inside it only read and compare.";
     const seen = new Set();
-    const hit = (idx) => { const l = ln(idx); if (isNew(idx) && !seen.has(l)) { seen.add(l); add(`${f}:${l}`, "retry-exact", why); } };
+    const hit = (idx, changedToo) => { const l = ln(idx); if ((isNew(idx) || changedToo) && !seen.has(l)) { seen.add(l); add(`${f}:${l}`, "retry-exact", why); } };
+    // An old retry is judged again when the change puts a write (or, in a loop, a check) into it.
+    const newIn = (re, a, b) => [...skel.slice(a, b).matchAll(new RegExp(re.source, "g"))].some((m) => isNew(a + m.index) || isNew(a + m.index + m[0].length - 1));
+    // A catch handler that always throws again ends the loop: its last statement is a plain "throw", and nothing leaves it earlier.
+    const throwsAgain = (h) => {
+      let flat = h;
+      for (let p = null; p !== flat;) { p = flat; flat = flat.replace(/\([^(){}]*\)/g, "_").replace(/\{[^(){}]*\}/g, ";"); }
+      return /^throw\b/.test(flat.split(";").map((x) => x.trim()).filter(Boolean).pop() ?? "") && !/\b(continue|break|return)\b/.test(h);
+    };
     // A: retry blocks. expect.poll(...), expect(async () => {...}).toPass(), Awaitility until / untilAsserted, a Cypress should(callback), retry helpers.
-    for (const m of skel.matchAll(/\bexpect\s*\.\s*poll\s*\(|\.\s*(?:until|untilAsserted)\s*\(|\.\s*should\s*\(\s*(?:async\s*)?(?:\(|function\b)|\b(?:retry|eventually)[A-Za-z0-9_]*\s*\(/g)) {
+    for (const m of skel.matchAll(/\bexpect\s*\.\s*poll\s*\(|\.\s*(?:until|untilAsserted)\s*\(|\.\s*should\s*\(\s*(?:async\b\s*)?(?:\(|function\b|[\w$]+\s*=>)|\b(?:retry|eventually)[A-Za-z0-9_]*\s*\(/g)) {
       const o = skel.indexOf("(", m.index), e = closeOf(skel, o);
-      if (e > 0 && MUTATE.test(skel.slice(o, e))) hit(m.index);
+      if (e > 0 && MUTATE.test(skel.slice(o, e))) hit(m.index, newIn(MUTATE, o, e));
     }
     for (const m of skel.matchAll(/\.\s*toPass\s*\(/g)) {
       // the block is the argument of the expect( ... ) just before .toPass
       let e = m.index - 1; while (e >= 0 && /\s/.test(skel[e])) e--;
       if (skel[e] !== ")") continue;
       let d = 0, o = e; for (; o >= 0; o--) { if (skel[o] === ")") d++; else if (skel[o] === "(" && --d === 0) break; }
-      if (o >= 0 && MUTATE.test(skel.slice(o, e))) hit(o);
+      if (o >= 0 && MUTATE.test(skel.slice(o, e))) hit(o, isNew(m.index) || newIn(MUTATE, o, e));
     }
     // B: a loop whose body acts and asserts inside try/catch, so a failed assert only starts the next round.
     for (const m of skel.matchAll(/\b(?:for|while)\s*\(|\bdo\s*\{/g)) {
       let o = skel.indexOf("{", m.index);
       if (!/^do\b/.test(m[0])) { const pe = closeOf(skel, skel.indexOf("(", m.index)); if (pe < 0) continue; o = skel.indexOf("{", pe); if (o < 0 || skel.slice(pe + 1, o).trim()) continue; }
       const e = closeOf(skel, o, "{", "}"); if (e < 0) continue;
-      const body = skel.slice(o, e);
-      const t = /\btry\s*\{/.exec(body); if (!t || !/\bcatch\b/.test(body)) continue;
-      const te = closeOf(body, body.indexOf("{", t.index), "{", "}"); if (te < 0) continue;
-      const tried = body.slice(t.index, te);
-      if (MUTATE.test(tried) && CHECK.test(tried)) hit(m.index);
+      for (const t of skel.slice(o, e).matchAll(/\btry\s*(?:\([^{]*\)\s*)?\{/g)) {
+        const ts = o + t.index, te = closeOf(skel, ts + t[0].length - 1, "{", "}"); if (te < 0) continue;
+        if (!MUTATE.test(skel.slice(ts, te)) || !CHECK.test(skel.slice(ts, te))) continue;
+        // The handlers decide: when a failed check always leaves the loop, the loop is not a retry.
+        let end = te, goesOn = false;
+        for (let h; (h = /^\s*(catch|finally)\s*(?:\([^)]*\)\s*)?\{/.exec(skel.slice(end + 1, e)));) {
+          const ho = end + h[0].length, he = closeOf(skel, ho, "{", "}"); if (he < 0) break;
+          const handler = skel.slice(ho + 1, he);
+          if (h[1] === "catch" ? !throwsAgain(handler) : /\b(continue|break|return)\b/.test(handler)) goesOn = true;
+          end = he;
+        }
+        if (goesOn) hit(m.index, isNew(ts) || touched(te, end) || newIn(MUTATE, ts, te) || newIn(CHECK, ts, te));
+      }
     }
   }
   // Example A: a Then step definition with an empty body, or with only checks that cannot fail.
   if (cfg.thenStart) for (const m of skel.matchAll(new RegExp(cfg.thenStart, "g"))) {
-    if (!isNew(m.index)) continue;
     let a, b;
     if (/\.(java|kt|groovy)$/.test(f)) { const o = skel.indexOf("{", m.index); b = o < 0 ? -1 : closeOf(skel, o, "{", "}"); a = o + 1; }
     else {
@@ -423,7 +516,7 @@ for (const f of [...new Set(specs.concat(code))]) {
       if (!fn) continue;
       a = o + fn.index + fn[0].length; b = e;
     }
-    if (b < 0) continue;
+    if (b < 0 || !(isNew(m.index) || touched(a, b))) continue; // an old step counts when its body changed, also by a deletion
     const { real, rest } = checksIn(clean.slice(a, b), skel.slice(a, b));
     const otherCall = /[\w$\])]\s*\(/.test(rest.replace(/\b(cy\.(log|wrap|task)|console\.\w+|System\.(out|err)\.\w+|log\.\w+)\s*\(/g, " "));
     if (!real && !otherCall)
@@ -432,42 +525,117 @@ for (const f of [...new Set(specs.concat(code))]) {
 }
 
 // ---------- rule: no weakened assertions in existing tests ----------
-if (!flag("--all")) {
-  const tracked = specs.filter((f) => !untracked.has(f));
-  if (tracked.length) {
-    const diff = git("-c", "core.quotepath=off", "diff", "-U0", "--no-renames", base, "--", ...tracked);
-    // Gherkin: an And / But line after a Then is an expected result too. Read from the base version, by line number.
-    const expectCache = {};
-    const expectLines = (f) => (expectCache[f] ??= (() => {
-      const set = new Set(); if (!isFeature(f)) return set;
-      let inThen = false;
-      (sh("git", ["show", `${base}:${f}`]).stdout ?? "").split(/\r?\n/).forEach((l, i) => {
-        if (/^\s*Then\b/.test(l)) inThen = true;
-        else if (/^\s*(Given|When|Scenario|Example|Examples|Background|Rule|Feature)\b/.test(l)) inThen = false;
-        if (inThen && /^\s*(Then|And|But|\*)\s/.test(l)) set.add(i + 1);
-      });
-      return set;
-    })());
-    let file = "", oldLine = 0;
-    const removed = {}, tagsGone = {}, tagsAdded = {};
-    const acAll = new RegExp(cfg.acTag, "g");
-    for (const l of diff.split(/\r?\n/)) {
-      const m = l.match(/^\+\+\+ b\/(.*)$/); if (m) { file = m[1]; continue; }
-      const h = l.match(/^@@ -(\d+)/); if (h) { oldLine = Number(h[1]); continue; }
-      if (l.startsWith("+") && !l.startsWith("+++")) for (const t of l.match(acAll) ?? []) (tagsAdded[file] ??= new Set()).add(t);
-      if (!l.startsWith("-") || l.startsWith("---")) continue;
-      const here = oldLine++;
-      if (rx(cfg.assertion).test(l) || expectLines(file).has(here)) removed[file] = (removed[file] ?? 0) + 1;
-      for (const t of l.match(acAll) ?? []) (tagsGone[file] ??= new Set()).add(t);
+// The whole statement around each assertion in a piece of code: its lines, and its text without comments and spaces
+// (the spaces inside a string stay). A callback block { ... } is not part of the statement: its own lines are judged.
+const statementsOf = (f, text) => {
+  const clean = strip(text, f, false), skel = strip(text, f, true);
+  const BLOCK = /(?:=>|->|\))\s*\{/;
+  const ln = (idx) => text.slice(0, idx).split("\n").length;
+  // A line break outside brackets ends a statement, unless the code clearly goes on (TypeScript without semicolons).
+  const goesOn = (i) => /^\s*[.?:+*\/&|)\],=-]/.test(skel.slice(i, i + 400)) || /[.([,=+\-&|?:>]\s*$/.test(skel.slice(Math.max(0, i - 400), i));
+  const openOf = (close) => { let d = 0; for (let i = close; i >= 0; i--) { if (")]}".includes(skel[i])) d++; else if ("([{".includes(skel[i]) && --d === 0) return i; } return -1; };
+  const out = new Map();
+  for (const m of clean.matchAll(new RegExp(cfg.assertion, "gm"))) {
+    let a = m.index + m[0].match(/^\s*/)[0].length, b = a;
+    for (let i = a - 1; i >= 0; i--) {
+      const c = skel[i];
+      if (";{}".includes(c) || (c === "\n" && !goesOn(i))) break;
+      if (c === ")" || c === "]") { const o = openOf(i); if (o < 0 || BLOCK.test(skel.slice(o, i))) break; i = o; }
+      a = i;
     }
-    // an AC tag removed from an existing test hides the AC from the trace: the human decides
-    for (const [f, set] of Object.entries(tagsGone)) {
-      const gone = [...set].filter((t) => !tagsAdded[f]?.has(t));
+    for (let d = 0; b < skel.length; b++) {
+      const c = skel[b];
+      if (c === "{" && /(?:=>|->|\))\s*$/.test(skel.slice(Math.max(0, b - 100), b))) break;
+      if ("([{".includes(c)) d++;
+      else if (c === "}" && d === 0) break;
+      else if (")]}".includes(c)) d = Math.max(0, d - 1);
+      else if (d === 0 && (c === ";" || (c === "\n" && !goesOn(b)))) break;
+    }
+    while (a < b && /\s/.test(clean[a])) a++;
+    while (b > a && /\s/.test(clean[b - 1])) b--;
+    let text2 = "", q = null;
+    for (let i = a; i < b; i++) {
+      const c = skel[i];
+      if (c === "\n" && q !== "`") q = null;
+      if (q ? c === q : "\"'`".includes(c)) q = q ? null : c;
+      if (q || !/\s/.test(clean[i])) text2 += clean[i];
+    }
+    out.set(a, { from: ln(a), to: ln(b), norm: text2 });
+  }
+  return [...out.values()];
+};
+// The rows of the Examples tables whose cells a Then step uses as <name>: the input cells and the expected cells.
+const exampleRows = (f, text) => {
+  const raw = text.split(/\r?\n/), out = []; let used = new Set(), inThen = false, head = null, scenario = "";
+  strip(text, f, false).split(/\r?\n/).forEach((l, i) => {
+    if (/^\s*(Scenario|Example|Rule|Feature|Background)\b[^|]*:/.test(l)) { used = new Set(); inThen = false; head = null; scenario = l.trim(); }
+    else if (/^\s*(Examples|Scenarios):/.test(l)) { inThen = false; head = { line: 0, cols: null }; }
+    else if (/^\s*(Given|When)\b/.test(l)) inThen = false;
+    else if (/^\s*Then\b/.test(l)) inThen = true;
+    if (inThen && !/^\s*#/.test(raw[i])) for (const m of raw[i].matchAll(/<([^<>]+)>/g)) used.add(m[1].trim());
+    if (!head || !/^\s*\|/.test(l)) return;
+    const cells = l.trim().split(/(?<!\\)\|/).slice(1, -1).map((x) => x.trim());
+    if (!head.cols) { head.line = i + 1; head.cols = cells; return; }
+    const part = (expected) => JSON.stringify(head.cols.map((c, k) => [c, cells[k] ?? ""]).filter(([c]) => used.has(c) === expected).sort());
+    if (head.cols.some((c) => used.has(c))) out.push({ line: i + 1, head: head.line, scenario, input: part(false), expected: part(true) });
+  });
+  return out;
+};
+if (!flag("--all")) {
+  const acAll = cfg.acTag ? new RegExp(cfg.acTag + ID_END, "g") : null;
+  for (const f of specs.concat(code.filter((x) => !isSpec(x) && isStepFile(x)))) {
+    if (newFiles.has(f)) continue;
+    const old = sh("git", ["show", `${base}:${f}`]), now = readFileSync(f, "utf8");
+    if (old.status !== 0) { add(f, "hidden-work", `the version of this file at the base cannot be read, so its expected results cannot be compared: ${(old.stderr ?? "").trim()}`); continue; }
+    const was = old.stdout, hunks = hunksOf(f), bad = new Set(), feature = isFeature(f);
+    // Gherkin: an And / But line after a Then is an expected result too. Read from the base version, by line number.
+    const expected = new Set();
+    if (feature) {
+      const steps = strip(was, f, false).split(/\r?\n/); let inThen = false;
+      was.split(/\r?\n/).forEach((l, i) => {
+        if (/^\s*Then\b/.test(steps[i])) inThen = true;
+        else if (/^\s*(Given|When|Scenario|Example|Examples|Background|Rule|Feature)\b/.test(steps[i])) inThen = false;
+        if (inThen && /^\s*(Then|And|But|\*)\s/.test(l)) expected.add(i + 1);
+      });
+    }
+    const oldStatements = feature ? [] : statementsOf(f, was), newStatements = feature ? [] : statementsOf(f, now);
+    const oldRows = feature ? exampleRows(f, was) : [], newRows = feature ? exampleRows(f, now) : [], goneRows = [], cameRows = [];
+    for (const h of hunks) {
+      const isOld = (l) => l >= h.a && l < h.a + h.an, isNow = (l) => l >= h.b && l < h.b + h.bn;
+      const isAssertion = (l) => rx(cfg.assertion).test(h.minus[l - h.a] ?? "") || expected.has(l);
+      // Code: a statement that the hunk touches must come back unchanged in the same hunk (other line breaks are fine).
+      const free = newStatements.filter((s) => h.bn && s.from < h.b + h.bn && s.to >= h.b), same = new Set();
+      for (const s of oldStatements.filter((x) => h.an && x.from < h.a + h.an && x.to >= h.a)) {
+        const k = free.findIndex((x) => x.norm === s.norm), part = [];
+        for (let l = Math.max(s.from, h.a); l <= s.to && isOld(l); l++) part.push(l);
+        if (k >= 0) { free.splice(k, 1); for (const l of part) same.add(l); continue; }
+        const own = part.filter(isAssertion);
+        for (const l of own.length ? own : part.slice(0, 1)) bad.add(l);
+      }
+      for (let l = h.a; isOld(l); l++) if (isAssertion(l) && !same.has(l)) bad.add(l);
+      // Examples: a row keeps its expected cells. Pair the rows of the hunk by the same inputs first, then by the same result.
+      const left = oldRows.filter((r) => isOld(r.line) || isOld(r.head)), to = newRows.filter((r) => isNow(r.line) || isNow(r.head));
+      for (const pair of [(x, y) => x.input === y.input && x.expected === y.expected, (x, y) => x.input === y.input, (x, y) => x.expected === y.expected])
+        for (const r of left.slice()) {
+          const k = to.findIndex((y) => pair(r, y)); if (k < 0) continue;
+          if (to[k].expected !== r.expected) bad.add(r.line);
+          to.splice(k, 1); left.splice(left.indexOf(r), 1);
+        }
+      goneRows.push(...left); cameRows.push(...to);
+    }
+    // A row that only moved inside its scenario is in two hunks: gone from one place, the same row in the other.
+    for (const r of goneRows) {
+      const k = cameRows.findIndex((y) => y.scenario === r.scenario && y.input === r.input && y.expected === r.expected);
+      if (k < 0) bad.add(r.line); else cameRows.splice(k, 1);
+    }
+    if (acAll && isSpec(f)) {
+      // an AC tag removed from an existing test hides the AC from the trace: the human decides
+      const tagsIn = (side) => new Set(hunks.flatMap((h) => h[side]).flatMap((l) => l.match(acAll) ?? []));
+      const added = tagsIn("plus"), gone = [...tagsIn("minus")].filter((t) => !added.has(t));
       if (gone.length) add(f, "ac-tag-removed", `AC tag(s) removed from existing tests: ${gone.join(", ")}. Ask first.`);
     }
-    for (const [f, n] of Object.entries(removed))
-      if (!process.env.KIT_ALLOW_ASSERT_CHANGES)
-        add(f, "assertion-changed", `${n} existing assertion line(s) removed or changed. Expected results are the human's decision: ask first.`);
+    if (bad.size && !process.env.KIT_ALLOW_ASSERT_CHANGES)
+      add(f, "assertion-changed", `${bad.size} existing assertion line(s) removed or changed. Expected results are the human's decision: ask first.`);
   }
 }
 
@@ -483,7 +651,7 @@ if (cfg.exportName && code.length) {
   for (const f of code) {
     if (isSpec(f)) continue;
     const added = untracked.has(f) ? readFileSync(f, "utf8")
-      : git("diff", "-U0", "--no-renames", base, "--", f).split(/\r?\n/).filter((l) => l.startsWith("+")).map((l) => l.slice(1)).join("\n");
+      : hunksOf(f).flatMap((h) => h.plus).map((l) => l.slice(1)).join("\n");
     for (const m of added.matchAll(new RegExp(cfg.exportName, "gm")))
       if (known.has(m[1])) add(f, "duplicate", `"${m[1]}" already exists in ${known.get(m[1])}. Reuse it instead of a copy.`);
   }
@@ -535,6 +703,12 @@ if (cfg.realDataCheck !== false) {
   }
 }
 
+// The AC ids that the tests of a file claim: their own tags, the tags above "Feature:", the configured describe block.
+const claimedIds = (f) => {
+  const { tests, fileIds } = parseTests(f, readFileSync(f, "utf8"));
+  return new Set(tests.length ? tests.flatMap((t) => t.ids).concat(fileIds) : []);
+};
+
 // ---------- rule: traceability (every AC in the stories has a test) ----------
 if (cfg.traceCommand) {
   const t = sh(cfg.traceCommand[0], cfg.traceCommand.slice(1));
@@ -555,12 +729,7 @@ if (!cfg.traceCommand && cfg.acGuard !== false && cfg.acTag) {
   for (const f of all.filter((x) => inScope(x) && !x.startsWith(storiesDir))) {
     if (perfRe.test(f)) { for (const id of idsIn(perfText(f))) tested.add(id); continue; }
     if (!isSpec(f) && !isFeature(f)) continue;
-    const { clean, tests } = parseTests(f, readFileSync(f, "utf8"));
-    for (const t of tests) for (const id of t.ids) tested.add(id);
-    if (!tests.length) continue;
-    // tags for the whole file: the tag lines above "Feature:", or the configured describe block
-    const lead = isFeature(f) ? clean.match(/^((?:[ \t]*(?:@.*)?\r?\n)*)[ \t]*Feature:/)?.[1] : cfg.fileTagBlock ? new RegExp(cfg.fileTagBlock).exec(clean)?.[0] : null;
-    for (const id of idsIn(lead ?? "")) tested.add(id);
+    for (const id of claimedIds(f)) tested.add(id);
   }
   const vagueSet = new Set(vagueIds());
   const rows = stateRows() ?? [];
@@ -585,10 +754,9 @@ if (!cfg.traceCommand && cfg.acGuard !== false && cfg.acTag) {
 
 // ---------- rule: a vague AC in the story cannot be claimed by a test ----------
 const vagueNow = vagueIds();
-const tagged = (text, id) => new RegExp(`(^|[^\\w-])@?${id.replace(/[-]/g, "\\-")}(?![\\w-])`).test(text);
-for (const f of specs) {
-  const text = readFileSync(f, "utf8");
-  for (const id of vagueNow) if (tagged(text, id))
+for (const f of vagueNow.length ? specs : []) {
+  const claimed = claimedIds(f);
+  for (const id of vagueNow) if (claimed.has(id))
     add(f, "vague-ac-tested", `${id} is vague in the story (no number, no exact text), but a test is tagged with it. Do not guess: remove the test and the tag, and ask the human to put a measurable value in the story.`);
 }
 
@@ -625,14 +793,18 @@ if (rowsNow) {
 }
 
 // ---------- fresh run of the changed specs ----------
-if ((flag("--run") || flag("--repeat")) && specs.length) {
+// Step definitions that are not specs themselves (Java): any scenario may use them, so the whole suite runs.
+const stepsChanged = changedSet.concat(deleted).some((f) => inScope(f) && !isSpec(f) && isStepFile(f));
+if ((flag("--run") || flag("--repeat")) && (specs.length || stepsChanged)) {
   const repeat = Number(opt("--repeat", "1"));
   // Only runnable specs go to the runner (Cucumber: .feature files, not step files). Only steps changed: run them all.
   let runnable = cfg.runSpecPattern ? specs.filter((f) => rx(cfg.runSpecPattern).test(f)) : specs;
-  if (!runnable.length && cfg.runAllSpecs) runnable = [cfg.runAllSpecs];
+  if ((stepsChanged || !runnable.length) && cfg.runAllSpecs) runnable = [cfg.runAllSpecs];
+  const whole = stepsChanged && !cfg.runAllSpecs; // no pattern for "all specs": the test command runs without its file argument
+  if (whole) runnable = [...new Set(gitz("ls-files", "-z").concat(untrackedList))].filter((f) => isSpec(f) && inScope(f) && existsSync(f));
   const files = runnable.map((f) => (cfg.testTarget ? f.replace(rx(cfg.testTarget.from), cfg.testTarget.to) : f));
   const nativeRepeat = cfg.testCommand.includes("{repeat}");
-  const cmd = cfg.testCommand.flatMap((a) => (a === "{specs}" ? files : a === "{repeat}" ? [String(repeat)] : [a.replace("{specs,}", files.join(","))]))
+  const cmd = cfg.testCommand.filter((a) => !(whole && /\{specs,?\}/.test(a))).flatMap((a) => (a === "{specs}" ? files : a === "{repeat}" ? [String(repeat)] : [a.replace("{specs,}", files.join(","))]))
     .filter((a, i, arr) => !(repeat === 1 && cfg.repeatFlag && (a === cfg.repeatFlag || arr[i - 1] === cfg.repeatFlag)));
   // Known product defects (runners with no "expected to fail", for example Cucumber): the tagged tests are left out of
   // the must-pass run, then run alone, where every one of them must still FAIL. A pass means: remove the tag.
@@ -649,7 +821,8 @@ if ((flag("--run") || flag("--repeat")) && specs.length) {
   // Summary per start: the LAST match (Maven prints one line per class, then the total), or the SUM (Cypress prints one block per spec).
   const one = (o, re) => { const all = [...o.matchAll(new RegExp(re.source, "g"))].map((m) => Number(m[1])); return cfg.resultSum ? all.reduce((a, b) => a + b, 0) : all.pop() ?? 0; };
   const num = (re) => outs.reduce((a, o) => a + one(o, re), 0);
-  run = { passed: num(rx(cfg.resultRegex.passed)), failed: num(rx(cfg.resultRegex.failed)) + num(rx(cfg.resultRegex.errors ?? "$^")), skipped: num(rx(cfg.resultRegex.skipped)), flaky: num(rx(cfg.resultRegex.flaky ?? "$^")), exit: codes.find((c) => c !== 0) ?? 0, specs: files };
+  const perStart = outs.map((o) => one(o, rx(cfg.resultRegex.passed))); // every start must have passing tests of its own
+  run = { passed: num(rx(cfg.resultRegex.passed)), failed: num(rx(cfg.resultRegex.failed)) + num(rx(cfg.resultRegex.errors ?? "$^")), skipped: num(rx(cfg.resultRegex.skipped)), flaky: num(rx(cfg.resultRegex.flaky ?? "$^")), exit: codes.find((c) => c !== 0) ?? 0, specs: whole ? ["(whole suite)"] : files, ...(perStart.length > 1 ? { perStart } : {}) };
   let kdOk = false;
   if (kdHere) {
     const before = findings.length;
@@ -672,8 +845,8 @@ if ((flag("--run") || flag("--repeat")) && specs.length) {
     const t = parseTests(f, readFileSync(f, "utf8")).tests;
     return t.length > 0 && t.every((x) => x.kd);
   });
-  if (run.exit !== 0 || run.failed || (run.passed === 0 && !onlyKd) || run.skipped || run.flaky)
-    add("run", "fresh-run", `fresh run: passed=${run.passed} failed=${run.failed} skipped=${run.skipped} flaky=${run.flaky} exit=${run.exit}. ${out.trim().split("\n").slice(-6).join(" / ")}`);
+  if (run.exit !== 0 || run.failed || (perStart.includes(0) && !onlyKd) || run.skipped || run.flaky)
+    add("run", "fresh-run", `fresh run: passed=${run.passed} failed=${run.failed} skipped=${run.skipped} flaky=${run.flaky} exit=${run.exit}${perStart.length > 1 ? ` (passed per start: ${perStart.join(", ")})` : ""}. ${out.trim().split("\n").slice(-6).join(" / ")}`);
 }
 
 finish();
