@@ -545,6 +545,8 @@ if (cfg.traceCommand) {
 // does not count. Or the AC waits in .work/STATE.md:
 //   "question"                              only for an AC that the story itself leaves vague (and NFR-* rows);
 //   "later: <reason>" / "manual: <reason>"  only for an AC id that a person listed in stories/approved-exceptions.md.
+// .work/ is git-ignored, so a CI checkout has no STATE.md. scripts/kit/ci-check.mjs reads the fields "waits" and "listed"
+// of the finding instead: a listed id may wait there without a row; a vague AC with no test ends as "needs a person".
 if (!cfg.traceCommand && cfg.acGuard !== false && cfg.acTag) {
   const all = [...new Set(gitz("ls-files", "-z").concat(untrackedList))].filter((f) => existsSync(f));
   const idsIn = (t) => t.match(new RegExp(bareAc, "g")) ?? [];
@@ -573,7 +575,11 @@ if (!cfg.traceCommand && cfg.acGuard !== false && cfg.acTag) {
         ? `${id} waits as "${r.status.split(":")[0]}" in STATE.md, but no person approved that. Write the test, or ask a person to add the line "${id}" to ${APPROVED} (do not edit that file yourself).`
         : r && isQuestion(r)
           ? `${id} is marked "question", but the story gives a clear expected result for it. Write the test.`
-          : `${id} has no test tagged with it (a comment or text does not count: tag a real test). Add one. Only a vague AC may wait as "question"; "later: <reason>" needs a person to list the id in ${APPROVED}.`);
+          : `${id} has no test tagged with it (a comment or text does not count: tag a real test). Add one. Only a vague AC may wait as "question"; "later: <reason>" needs a person to list the id in ${APPROVED}.`,
+      // For the CI command (a pipeline checkout has no STATE.md): fields, so that nothing is decided by the message text.
+      //   waits: "story"  the AC is vague and has no test: only a person can fix the story.
+      //   listed: true    a person listed the id in the approved file: only the STATE.md row is missing.
+      { id, ...(vague ? { waits: "story" } : {}), ...(approved.has(id) ? { listed: true } : {}) });
   }
 }
 

@@ -66,7 +66,7 @@ Two red-team runs found ways to get a green gate without proof. Six reject examp
 - A global git ignore file (outside the repo) is not checked. A self-hiding ignore file that hides only files the check does not judge (no test code, spec, perf plan or human-owned path) is not reported.
 - `no-assert` and REST-assured: a request setter with an argument (`.body(payload)` on a request) still counts as a check by its name. A helper called exactly `.check(...)` on an object is read as a locator action; give it a clearer name (`checkTotal`) or list it in `noAssert.checks`.
 - `reset` after `needs-human` accepts every human-owned file as committed at that moment, not only the approval file: the person who runs it accepts that state. `.work/GATE-RESULT.json` is in the worktree; the copy the agent cannot edit is `last-result.json` in the state folder.
-- A `later` AC with no approval blocks the agent until the loop guard (result FAILED); only unapproved defect ids end as "needs a person".
+- A `later` AC with no approval blocks the agent until the loop guard (result FAILED); in the stop gate only unapproved defect ids end as "needs a person". The CI command also ends as "needs a person" for a vague AC with no test (see the CI section); the stop gate does not, because in the session the agent must write the `question` row.
 
 ## The 3 approved examples (frozen; only the human owner changes them)
 1. **Reuse, not copy.** A new test calls existing steps, clients or fixtures. A new step only if none fits, only in the steps place. Reject: a passing test with a helper copied into the spec. -> rules `helper-in-spec`, `duplicate`, `location`.
@@ -114,7 +114,7 @@ What the command does:
 |---|---|---|
 | 0 | `passed` | No findings. The changed tests ran and passed. |
 | 1 | `failed` | Findings: for example a weakened assertion, 0 tests run, a failed or flaky test, a changed human-owned file. |
-| 3 | `needs-human` | The only open findings are known-defect ids that no person approved yet. Still red. |
+| 3 | `needs-human` | Every open finding waits on a person: a known-defect id that no person approved yet, or a vague acceptance criterion (no number, no exact text in the story) that has no test. The result file lists the ids and what the person must do for each (`waiting`). Still red. Any other finding in the mix gives `failed`. |
 | 2 | (no result file) | No verdict: unknown base, or wrong usage. Still red. |
 
 | | Azure DevOps version | Plain local version |
@@ -123,11 +123,19 @@ What the command does:
 | **How to set up** | Copy `ci/azure-pipelines-example.yml` (or add the steps of `ci/azure-pipelines-kit-steps.yml` to your pipeline). Checkout with `fetchDepth: 0`. Make the pipeline a required check for the target branch (Azure Repos: branch policy, Build validation) | By hand: `git fetch origin`, then `node scripts/kit/ci-check.mjs`. Before every push: install the hook once with `node <kit folder>/ci/install-pre-push.mjs` (it copies `ci/pre-push` to `.git/hooks/`; works on Windows too, git runs hooks through its own sh) |
 | **Command** | `git show "origin/$(System.PullRequest.targetBranchName):scripts/kit/ci-check.mjs" > "$(Agent.TempDirectory)/ci-check.mjs" && node "$(Agent.TempDirectory)/ci-check.mjs"` | `node scripts/kit/ci-check.mjs` (other base: `--base origin/develop`; for the hook: `git config kit.ciBase origin/develop`) |
 | **What you see on red** | The step fails. Each finding is an error in the pipeline UI (the first 10; all are in the log). With the branch policy the pull request cannot be completed | The summary with every finding in the terminal, a non-zero exit code, and `.work/CI-RESULT.json`. With the hook: the push is blocked |
-| **Limits** | Binding only when the pipeline is a required check. Not run in a real Azure DevOps pipeline yet (self-tests set the Azure DevOps variables by hand). A pull request can also change the pipeline file: keep `azure-pipelines.yml` in `protected` (the check then reports the change) | **Not binding.** `git push --no-verify` skips the hook, and a person can remove it. A local `origin/main` can be old: fetch first. Files that are not committed are judged too. Use it for a fast answer; only a server pipeline is binding |
+| **Limits** | Binding only when the pipeline is a required check. Run once in a real Azure DevOps pipeline so far (that run found the vague-AC gap described below); the self-tests set the Azure DevOps variables by hand. A pull request can also change the pipeline file: keep `azure-pipelines.yml` in `protected` (the check then reports the change) | **Not binding.** `git push --no-verify` skips the hook, and a person can remove it. A local `origin/main` can be old: fetch first. Files that are not committed are judged too. Use it for a fast answer; only a server pipeline is binding |
 
 **Approval of a known defect in CI.** Exit 3 means: a person adds the id to `stories/approved-exceptions.md` **on the base branch first** (a small pull request of their own, or a cherry-pick). Then the change takes the base branch over (merge or rebase; an Azure DevOps pull request build does this by itself) and the same change is green. An approval that exists only on the work branch does not count: the check reports it as `protected`.
 
+**A vague acceptance criterion in CI (17.12, found in the first real pipeline run).** `.work/` is git-ignored, so a pipeline checkout has no `.work/STATE.md`: the rows `question` and `later: <reason>` do not exist there. The command therefore does not ask for them:
+- A vague AC with no test, in a change that is clean otherwise, ends as `needs-human` (exit 3), not as `failed`. A person then does one of two things **on the base branch**: puts a number or an exact text into the story (then the AC gets a test), or lists the AC id in `stories/approved-exceptions.md` (then the AC may wait and the same change is green; the result names it under `allowedToWait`).
+- Any AC id that a person listed in `stories/approved-exceptions.md` may wait in CI without a STATE.md row. The list is read as it is on the base: a line added inside the change is `protected`, so an agent cannot list an id itself.
+- Nothing else changed. A clear (not vague) AC with no test and no listing is `failed` (`ac-coverage`). A vague AC that gets a tagged test is `failed` (`vague-ac-tested`).
+- In the agent session the rule is as before: the check and the stop gate still ask for the STATE.md row (`question`, or `later: <reason>` for a listed id).
+
 **Limits of the command.**
+- A stack with its own trace script (`traceCommand`, the Playwright config) does not use the built-in AC guard, so nothing in this section applies there. The trace script is your own: when it reports a vague AC with no test as a missing test, the finding is `trace` and the command ends as `failed`, not `needs-human`, while that AC is open; a listing in `stories/approved-exceptions.md` does not change that. A person fixes the story, or the trace script must leave such an AC out. This was not changed and has no self-test.
+- A local run can differ from the pipeline in one case: when your `.work/STATE.md` has a `question` row for a vague AC, the local command has no finding for it (`passed`), and the pipeline, which has no STATE.md, says `needs-human`.
 - When no test file changed, there is nothing to run: the rules are checked and the result says `run: null`. Run your full suite in its own pipeline step.
 - First install: the base branch has no kit yet, so the command ends with exit 2. A person puts the kit on the base branch before the check becomes required.
 - The pipeline step takes `ci-check.mjs` from the target branch. Started from the worktree (as the local version does), a changed `ci-check.mjs` hands over to the copy from the base, but a copy that was replaced fully cannot be stopped from inside. This is one more reason why only the server pipeline is binding.
@@ -143,7 +151,7 @@ What the command does:
 ### Rule `retry-exact` (17.12)
 Found in a real run: asked for an exact count, the agent wrapped "create a record, then compare" in a retry, so a later try could hide a wrong count, and the gate passed it. Now rejected in all stacks: a retry block (`expect.poll`, `toPass`, Awaitility `until` / `untilAsserted`, a Cypress `should` callback, a `retry...` / `eventually...` helper) that also changes data, and a loop that acts and asserts inside `try/catch`. Still fine: a poll that only reads, auto-waiting checks, a data-driven loop. Turn off with `"retryExact": false`. Limit: data changes are recognised by method name (create, post, put, patch, delete, remove, insert, save, submit, send, `cy.request`).
 
-`node --test kit/tests/kit.test.mjs` builds small temp repos and checks that each rule fires and that a clean change passes (98 tests).
+`node --test kit/tests/kit.test.mjs` builds small temp repos and checks that each rule fires and that a clean change passes (102 tests).
 
 See `LAB-RESULTS.md` for every run with numbers.
 

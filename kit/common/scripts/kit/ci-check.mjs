@@ -18,9 +18,13 @@
 //      (git merge-base). Files in the worktree that are not committed are judged too.
 //   3. Prints a short summary and writes .work/CI-RESULT.json:
 //      { status: "passed" | "failed" | "needs-human", base, head, findings, run, ... }
+//      needs-human adds: ids, file, waiting: [{ id, kind: "known-defect" | "vague-ac", todo }]
 //
-// Exit codes: 0 passed. 1 failed. 3 needs-human: the only open findings are known-defect ids that no person approved
-// yet (the approval must be on the base first). 2 no verdict: wrong usage or unknown base. A pipeline is red on 1, 2, 3.
+// Exit codes: 0 passed. 1 failed. 2 no verdict: wrong usage or unknown base. 3 needs-human: every open finding waits
+// on a person: a known-defect id that no person approved yet, or an AC that the story leaves vague and that has no
+// test (the person's change must be on the base first). A pipeline is red on 1, 2, 3.
+// .work/ is git-ignored, so a pipeline checkout has no .work/STATE.md: an AC id that a person listed in
+// stories/approved-exceptions.md may wait here without a STATE.md row.
 // In Azure DevOps (TF_BUILD=True) the result also goes to the pipeline UI with ##vso logging commands.
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -125,14 +129,30 @@ if (run && !(run.passed > 0) && !(run.knownDefect?.failed > 0) && !findings.some
   addFinding("fresh-run", `fresh run: passed=${run.passed}. A run where 0 tests ran is not a pass.`);
 
 // ---------- the verdict ----------
-// "Needs a person" as in the stop gate: the only open findings are known-defect ids that wait for approval.
-const needsHuman = findings.length > 0 && findings.every((f) => f.rule === "known-defect-unapproved");
+const approvedFile = baseCfg.approvedFile ?? `${baseCfg.storiesDir ?? "stories/"}approved-exceptions.md`;
+// A checkout in a pipeline has no .work/STATE.md (.work/ is git-ignored), so no AC can have a "later: <reason>" row there.
+// An AC id that a person listed in the approved file may wait without that row: the committed list is the authority.
+// (The check reads the list as it is on the base: a change to that file inside the work is a "protected" finding.)
+const isListed = (f) => f.rule === "ac-coverage" && f.listed === true && Boolean(f.id);
+const allowedToWait = [...new Set(findings.filter(isListed).map((f) => f.id))];
+for (let i = findings.length - 1; i >= 0; i--) if (isListed(findings[i])) findings.splice(i, 1);
+// "Needs a person": every open finding waits on a person, and no finding of another kind is open.
+//   known-defect   a known-defect id that no person approved yet;
+//   vague-ac       an AC that the story leaves vague (no number, no exact text) and that has no test.
+// The kind is read from fields of the finding (rule, waits, id), never from the message text.
+const waitKind = (f) => !f.id ? null : f.rule === "known-defect-unapproved" ? "known-defect" : f.rule === "ac-coverage" && f.waits === "story" ? "vague-ac" : null;
+const needsHuman = findings.length > 0 && findings.every((f) => waitKind(f));
 const status = !findings.length ? "passed" : needsHuman ? "needs-human" : "failed";
 const exit = { passed: 0, failed: 1, "needs-human": 3 }[status];
-const ids = needsHuman ? [...new Set(findings.map((f) => f.id).filter(Boolean))] : undefined;
-const approvedFile = baseCfg.approvedFile ?? `${baseCfg.storiesDir ?? "stories/"}approved-exceptions.md`;
+const todo = {
+  "known-defect": (id) => `Approve the defect: add the line "${id}" to ${approvedFile} on ${base}.`,
+  "vague-ac": (id) => `Put a number or an exact text for ${id} into the story on ${base} (then it gets a test). Or let it wait: add the line "${id}" to ${approvedFile} on ${base}.`,
+};
+const waiting = !needsHuman ? undefined
+  : [...new Map(findings.map((f) => [f.id, { id: f.id, kind: waitKind(f), todo: todo[waitKind(f)](f.id) }])).values()];
+const ids = waiting?.map((x) => x.id);
 const dirty = git("status", "--porcelain").stdout.trim() !== "";
-const result = { status, exit, base, baseCommit, start, head, dirty, repeat, ...(ids ? { ids, file: approvedFile } : {}), changedSpecs: specs, findings, run, t: new Date().toISOString() };
+const result = { status, exit, base, baseCommit, start, head, dirty, repeat, ...(ids ? { ids, file: approvedFile, waiting } : {}), ...(allowedToWait.length ? { allowedToWait } : {}), changedSpecs: specs, findings, run, t: new Date().toISOString() };
 try { mkdirSync(".work", { recursive: true }); writeFileSync(RESULT, JSON.stringify(result, null, 2) + "\n"); }
 catch (e) { say(`kit ci-check: could not write ${RESULT}: ${e.message}`); }
 
@@ -146,9 +166,12 @@ say(run
   : "  test run: none, because no test file changed");
 say(`  findings: ${findings.length}`);
 for (const f of findings) say(`  - [${f.rule}] ${f.file}: ${f.msg}`);
+if (allowedToWait.length) say(`  allowed to wait (a person listed the id in ${approvedFile}): ${allowedToWait.join(", ")}`);
 if (needsHuman) {
-  say(`  A person must approve: ${ids.join(", ")}. Add each id on its own line to ${approvedFile} ON ${base} first (a person's own commit or small pull request), then take that branch into this change and run again.`);
-  if (start !== baseCommit) say(`  If the ids are already approved on ${base}: merge ${base} into this branch (or rebase), then run again.`);
+  say("  A person must act (an agent cannot do this; the change itself is clean):");
+  for (const x of waiting) say(`  - ${x.id}: ${x.todo}`);
+  say(`  Do it ON ${base} first (a person's own commit or small pull request), then take that branch into this change and run again.`);
+  if (start !== baseCommit) say(`  If that is already done on ${base}: merge ${base} into this branch (or rebase), then run again.`);
 }
 say(`  result file: ${RESULT}`);
 

@@ -42,7 +42,7 @@ Type `/model` yourself in the interactive session and read the list on screen. O
 ```
 node --test --test-reporter=tap kit\tests\kit.test.mjs
 ```
-**Expected:** the last lines show `# pass 98` and `# fail 0`.
+**Expected:** the last lines show `# pass 102` and `# fail 0`.
 If anything fails, stop and note the names of the failing tests (no other output).
 
 ## Step 3 — Fit the kit to your framework
