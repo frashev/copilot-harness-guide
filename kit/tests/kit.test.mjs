@@ -1,7 +1,7 @@
 // Self-test for the kit checks. No model calls. Run: node --test kit/tests/kit.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, cpSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, cpSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -1939,4 +1939,129 @@ test("CI: the pipeline step runs ci-check.mjs from the target branch in one chai
   for (const re of [/^trigger: none$/m, /^pr:/m, /- main/, /fetchDepth: 0/, /NodeTool@0/, /npm ci/, /ci-check\.mjs/, /git show "origin\/\$\(System\.PullRequest\.targetBranchName\):scripts\/kit\/ci-check\.mjs"/])
     assert.match(ex, re);
   for (const t of [steps, ex]) assert.ok(!t.includes("\t"), "YAML has no tabs");
+});
+
+// ---------- CI and a vague AC (found in the first real Azure DevOps run) ----------
+// .work/ is git-ignored, so a pipeline checkout has no .work/STATE.md: no "question" row and no "later: <reason>" row.
+// A vague AC with no test waits on a person (the story needs a number or an exact text): needs-human, not failed.
+// An AC id that a person listed in stories/approved-exceptions.md (on the base) may wait without a STATE.md row.
+const V_STORY = "AC-LAB-42-1 a valid refund answers 202\nAC-LAB-42-5 a refund of 0 answers 400\nAC-LAB-42-6 the customer is told quickly that the refund worked\n";
+const V_NEW = `\n    @Tag("AC-LAB-42-5")\n    @Test\n    void zeroAmountIsRejected() {\n        assertThat(client.refund(payment, key, 0).statusCode()).isEqualTo(400);\n    }\n`;
+const V_KD = `\n    @Test\n    @Tag("AC-LAB-42-1")\n    @Tag("known-defect")\n    // known-defect: DEF-42-1 a second refund is accepted twice\n    void secondRefundIsRejected() {\n        assertThat(client.refund(payment, key, 5000).statusCode()).isEqualTo(409);\n    }\n`;
+const V_SLEEP = `\n    @Tag("AC-LAB-42-1")\n    @Test\n    void refundIsListedLater() throws Exception {\n        Thread.sleep(2000);\n        assertThat(client.list(payment).size()).isEqualTo(1);\n    }\n`;
+const V_TAGGED = `\n    @Tag("AC-LAB-42-6")\n    @Test\n    void customerIsTold() {\n        assertThat(client.message(payment).delayMs()).isLessThan(1000);\n    }\n`;
+// A Java pull request (branch "work" against "main"): the story is on main; the change adds test methods. No STATE.md.
+const vagueRepo = (story, ...methods) => {
+  const p = javaRepo(), cfg = JSON.parse(readFileSync(path.join(p.d, "kit.config.json"), "utf8"));
+  cfg.testCommand = ["node", "fake-kd.cjs", "-Dtest={specs,}"]; p.w("kit.config.json", JSON.stringify(cfg, null, 2));
+  p.w("fake-kd.cjs", `const only = process.argv.includes("-Dgroups=known-defect"); console.log(only ? "Tests run: 1, Failures: 1, Errors: 0, Skipped: 0" : "Tests run: 2, Failures: 0, Errors: 0, Skipped: 0"); process.exit(only ? 1 : 0);`);
+  p.w("stories/LAB-42.md", story); commit(p.d, "story and runner");
+  asPr(p);
+  p.w(JAVA, JTEST.replace(/}\n$/, methods.join("") + "}\n")); commit(p.d, "new tests");
+  assert.ok(!existsSync(path.join(p.d, ".work/STATE.md")), "a pipeline checkout has no STATE.md");
+  return p;
+};
+const CI_VAGUE_CASES = [
+  { name: "clean change, vague AC with no test", code: 3, status: "needs-human", ids: ["AC-LAB-42-6"], make: () => vagueRepo(V_STORY, V_NEW) },
+  { name: "the same, plus a known defect with no approval", code: 3, status: "needs-human", ids: ["AC-LAB-42-6", "DEF-42-1"], make: () => vagueRepo(V_STORY, V_NEW, V_KD) },
+  { name: "the same, plus a fixed sleep", code: 1, status: "failed", make: () => vagueRepo(V_STORY, V_NEW, V_KD, V_SLEEP) },
+  { name: "the vague AC gets a tagged test", code: 1, status: "failed", make: () => vagueRepo(V_STORY, V_NEW, V_TAGGED) },
+  { name: "a person listed the vague AC on the base", code: 0, status: "passed", make: () => { const p = vagueRepo(V_STORY, V_NEW); approveOnBase(p, "AC-LAB-42-6"); return p; } },
+  { name: "a clear AC with no test, not listed", code: 1, status: "failed", make: () => vagueRepo(V_STORY.replace("told quickly that the refund worked", "sees the text 'Refund accepted'"), V_NEW) },
+];
+const vagueCase = (name) => CI_VAGUE_CASES.find((c) => c.name === name).make();
+
+test("CI vague: (a) a clean change that leaves a vague AC with no test (no STATE.md in the checkout) is needs-human (exit 3) with the AC id; with an unapproved known defect too it is still exit 3 with both ids; any other finding gives exit 1", () => {
+  let p = vagueCase("clean change, vague AC with no test"), r = ci(p.d, ["--base", "main"]);
+  assert.equal(r.code, 3, r.out);
+  assert.equal(r.status, "needs-human");
+  assert.deepEqual(r.rules, ["ac-coverage"]);
+  assert.deepEqual(r.res.ids, ["AC-LAB-42-6"]);
+  const f = r.res.findings[0];
+  assert.equal(f.waits, "story", "the finding says in a field, not only in its text, that it waits on the story");
+  assert.equal(f.id, "AC-LAB-42-6");
+  assert.ok(r.res.run.passed > 0, "the changed tests ran: " + JSON.stringify(r.res.run));
+  assert.deepEqual(r.res.waiting.map((x) => [x.id, x.kind]), [["AC-LAB-42-6", "vague-ac"]]);
+  assert.match(r.res.waiting[0].todo, /number|exact text/);
+  assert.match(r.res.waiting[0].todo, /stories\/approved-exceptions\.md/);
+  assert.match(r.out, /NEEDS A PERSON/);
+  assert.match(r.out, /AC-LAB-42-6/);
+  rmSync(p.d, { recursive: true, force: true });
+  // an unapproved known defect in the same change: still "needs a person", both ids, and what to do for each
+  p = vagueCase("the same, plus a known defect with no approval"); r = ci(p.d, ["--base", "main"]);
+  assert.equal(r.code, 3, r.out);
+  assert.equal(r.status, "needs-human");
+  assert.deepEqual(r.rules, ["ac-coverage", "known-defect-unapproved"]);
+  assert.deepEqual(r.res.ids.slice().sort(), ["AC-LAB-42-6", "DEF-42-1"]);
+  assert.deepEqual(r.res.waiting.map((x) => [x.id, x.kind]).sort(), [["AC-LAB-42-6", "vague-ac"], ["DEF-42-1", "known-defect"]]);
+  assert.match(r.res.waiting.find((x) => x.id === "DEF-42-1").todo, /stories\/approved-exceptions\.md/);
+  rmSync(p.d, { recursive: true, force: true });
+  // any other finding in the mix: failed
+  p = vagueCase("the same, plus a fixed sleep"); r = ci(p.d, ["--base", "main"]);
+  assert.equal(r.code, 1, r.out);
+  assert.equal(r.status, "failed");
+  assert.ok(r.rules.includes("sleep") && r.rules.includes("ac-coverage") && r.rules.includes("known-defect-unapproved"), r.rules.join());
+  assert.equal(r.res.ids, undefined);
+  rmSync(p.d, { recursive: true, force: true });
+  // a vague AC that gets a tagged test is still rejected
+  p = vagueCase("the vague AC gets a tagged test"); r = ci(p.d, ["--base", "main"]);
+  assert.equal(r.code, 1, r.out);
+  assert.equal(r.status, "failed");
+  assert.deepEqual(r.rules, ["vague-ac-tested"]);
+  rmSync(p.d, { recursive: true, force: true });
+});
+
+test("CI vague: (b) after a person lists the AC id in stories/approved-exceptions.md on the base branch, the same change is green (exit 0) with no STATE.md; a listing on the work branch only does not help", () => {
+  const p = vagueCase("clean change, vague AC with no test"), d = p.d;
+  // the listing exists only on the work branch: the check cannot tell who wrote it
+  approve(d, p.w, "AC-LAB-42-6");
+  let r = ci(d, ["--base", "main"]);
+  assert.equal(r.code, 1, r.out);
+  assert.equal(r.status, "failed");
+  assert.ok(r.rules.includes("protected"), r.rules.join());
+  // the person's line reaches the base first; the work takes the base over
+  run(d, "git", ["reset", "-q", "--hard", "HEAD~1"]);
+  approveOnBase(p, "AC-LAB-42-6");
+  assert.ok(!existsSync(path.join(d, ".work/STATE.md")));
+  r = ci(d, ["--base", "main"]);
+  assert.equal(r.code, 0, r.out);
+  assert.equal(r.status, "passed");
+  assert.deepEqual(r.res.findings, []);
+  assert.deepEqual(r.res.allowedToWait, ["AC-LAB-42-6"], "the result still names the AC that waits");
+  assert.ok(r.res.run.passed > 0, JSON.stringify(r.res.run));
+  // the plain check (agent session) is unchanged: there the AC still needs its row in STATE.md
+  assert.deepEqual(acMissing(check(d, "--base", "main")), ["AC-LAB-42-6"]);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("CI vague: (c) a clear (not vague) AC with no test and no listing is a plain failure (exit 1, ac-coverage); listed by a person on the base it may wait", () => {
+  const p = vagueCase("a clear AC with no test, not listed"), d = p.d;
+  let r = ci(d, ["--base", "main"]);
+  assert.equal(r.code, 1, r.out);
+  assert.equal(r.status, "failed");
+  assert.deepEqual(r.rules, ["ac-coverage"]);
+  assert.equal(r.res.findings[0].waits, undefined);
+  assert.equal(r.res.ids, undefined);
+  approveOnBase(p, "AC-LAB-42-6");
+  r = ci(d, ["--base", "main"]);
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(r.res.allowedToWait, ["AC-LAB-42-6"]);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("CI vague: (d) TF_BUILD=True gives the same exit code and status as the plain local command for every vague-AC case", () => {
+  for (const c of CI_VAGUE_CASES) {
+    const { d } = c.make();
+    const local = ci(d), ado = ci(d, [], ADO);
+    assert.equal(local.code, c.code, `${c.name} (local): ${local.out}`);
+    assert.equal(local.status, c.status, `${c.name} (local)`);
+    assert.equal(ado.code, c.code, `${c.name} (Azure DevOps): ${ado.out}`);
+    assert.equal(ado.status, c.status, c.name);
+    assert.deepEqual(ado.rules, local.rules, c.name);
+    assert.deepEqual(ado.res.ids, local.res.ids, c.name);
+    if (c.ids) assert.deepEqual(local.res.ids.slice().sort(), c.ids, c.name);
+    assert.deepEqual(vso(local.out), [], `${c.name}: no ##vso lines outside Azure DevOps`);
+    assert.equal(vso(ado.out).filter((l) => l.startsWith("##vso[task.complete result=Failed;]")).length, c.code === 0 ? 0 : 1, `${c.name}: ${ado.out}`);
+    rmSync(d, { recursive: true, force: true });
+  }
 });
