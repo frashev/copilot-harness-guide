@@ -1,0 +1,21 @@
+#!/bin/sh
+# Kit pre-push hook: the plain local version of the CI check (no CI server needed).
+# Before each push it runs the one CI command. A red result (any exit code other than 0) blocks the push.
+# Install: node <kit folder>/ci/install-pre-push.mjs   (run in the repository root; works on Windows too,
+#          because git runs hooks through its own sh).
+# Base branch: origin/main. Another one:  git config kit.ciBase origin/develop
+# Limit: "git push --no-verify" skips this hook. Only a server pipeline is binding.
+root=$(git rev-parse --show-toplevel) || exit 1
+cd "$root" || exit 1
+base=$(git config --get kit.ciBase)
+if [ -n "$base" ]; then
+  node scripts/kit/ci-check.mjs --base "$base" </dev/null
+else
+  node scripts/kit/ci-check.mjs </dev/null
+fi
+code=$?
+if [ "$code" -ne 0 ]; then
+  echo "kit pre-push: push blocked (ci-check exit $code). See .work/CI-RESULT.json." >&2
+  exit 1
+fi
+exit 0

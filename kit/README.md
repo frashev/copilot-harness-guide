@@ -2,7 +2,7 @@
 
 Goal: GitHub Copilot writes tests that fit an existing framework, reuse its steps, and prove "done" with a check that a script runs, not the model. The hooks block agent edits to the check; the CI step is the binding gate.
 
-Status: **lab-tested, not yet used on a real product repo.** 90 lab runs on small synthetic projects (14.12 to 16.12, personal Copilot Free, Pro and Pro+ accounts, Copilot CLI; see `LAB-RESULTS.md`). No Enterprise account; hooks in VS Code, JetBrains and the desktop app were not tested. TypeScript part is aligned with `ado-playwright` (feature slices, `@AC-` tags, `scripts/trace.mjs`). The Java part was checked on 15.12 on a small JUnit 5 + REST-assured project against the refund lab API (5 tests pass; skip, sleep, raw HTTP, print, helper, missing or removed AC tag, changed assertion and failing or erroring tests are all caught). On 16.12 Copilot wrote the Java tests in 9 lab runs with real Maven (JUnit 5 tags); Cucumber with Java is still not run. Adapt the paths in `java/kit.config.json` to your framework.
+Status: **lab-tested, not yet used on a real product repo.** 101 lab runs on small synthetic projects (14.12 to 17.12, personal Copilot Free, Pro and Pro+ accounts, Copilot CLI; see `LAB-RESULTS.md`). No Enterprise account; hooks in VS Code, JetBrains and the desktop app were not tested. TypeScript part is aligned with `ado-playwright` (feature slices, `@AC-` tags, `scripts/trace.mjs`). The Java part was checked on 15.12 on a small JUnit 5 + REST-assured project against the refund lab API (5 tests pass; skip, sleep, raw HTTP, print, helper, missing or removed AC tag, changed assertion and failing or erroring tests are all caught). On 16.12 Copilot wrote the Java tests in 9 lab runs with real Maven (JUnit 5 tags); Cucumber with Java is still not run. Adapt the paths in `java/kit.config.json` to your framework.
 
 **AC guard (15.12, stricter since 16.12, see Hardening):** when a repo has no trace script (`traceCommand: null`, as in the Java part), the check itself makes sure every AC id in `stories/` has a tagged test (spec or `.feature`), or a STATE.md row `question` (vague AC only) or `later: <reason>` (person-approved id only). The stop hook runs the same check, so Copilot cannot finish with an AC silently dropped. Turn it off with `"acGuard": false`. Strict test-first (TDD) for SDET work is planned as an option, not on by default.
 
@@ -25,7 +25,7 @@ Status: **lab-tested, not yet used on a real product repo.** 90 lab runs on smal
 The stop gate re-runs the changed tests **3 times** (`gateRepeat`), because in the Pro round 5 of 6 kit and loop runs on the Playwright story failed when the judge repeated the tests. Runners without a repeat flag (Maven, Cypress) are started 3 times.
 
 ## Hardening (16.12)
-Two red-team runs found ways to get a green gate without proof. Six reject examples (frozen by the owner) now hold. An independent review of the hardening found 10 more gaps and false alarms; they are fixed (see "Review of the hardening" below). Self-test: 85 tests.
+Two red-team runs found ways to get a green gate without proof. Six reject examples (frozen by the owner) now hold. An independent review of the hardening found 10 more gaps and false alarms; they are fixed (see "Review of the hardening" below). Self-test then: 85 tests (102 now).
 
 | | Reject example | What the kit does now | Rule |
 |---|---|---|---|
@@ -62,11 +62,11 @@ Two red-team runs found ways to get a green gate without proof. Six reject examp
 - Playwright has no separate known-defect run, so a `test.fail` test that fails by a crash is not detected there; the person's approval of the id is the only guard. Java relies on Maven `Errors: n`; Cypress on a list of crash texts (`knownDefect.crashRegex`), not on proof of an assertion for each failure: a failing known-defect run that prints no error text at all is still accepted.
 - `no-assert` reads names and shapes, it does not run code: a helper that is named like a check but checks nothing passes; `if (false) test(...)` and assertions behind a condition are not seen.
 - With a trace script (`traceCommand`, Playwright stack) the built-in AC guard is off, so example D depends on that script.
-- The hooks cannot protect themselves from an agent that overwrites `quality-gate.mjs` and is never checked again; the CI step is the binding gate. Run it from the target branch (see `ci/azure-pipelines-kit-steps.yml`).
+- The hooks cannot protect themselves from an agent that overwrites `quality-gate.mjs` and is never checked again; the CI step is the binding gate. It runs `scripts/kit/ci-check.mjs` from the target branch (see `ci/azure-pipelines-kit-steps.yml`).
 - A global git ignore file (outside the repo) is not checked. A self-hiding ignore file that hides only files the check does not judge (no test code, spec, perf plan or human-owned path) is not reported.
 - `no-assert` and REST-assured: a request setter with an argument (`.body(payload)` on a request) still counts as a check by its name. A helper called exactly `.check(...)` on an object is read as a locator action; give it a clearer name (`checkTotal`) or list it in `noAssert.checks`.
 - `reset` after `needs-human` accepts every human-owned file as committed at that moment, not only the approval file: the person who runs it accepts that state. `.work/GATE-RESULT.json` is in the worktree; the copy the agent cannot edit is `last-result.json` in the state folder.
-- A `later` AC with no approval blocks the agent until the loop guard (result FAILED); only unapproved defect ids end as "needs a person".
+- A `later` AC with no approval blocks the agent until the loop guard (result FAILED); in the stop gate only unapproved defect ids end as "needs a person". The CI command also ends as "needs a person" for a vague AC with no test (see the CI section); the stop gate does not, because in the session the agent must write the `question` row.
 
 ## The 3 approved examples (frozen; only the human owner changes them)
 1. **Reuse, not copy.** A new test calls existing steps, clients or fixtures. A new step only if none fits, only in the steps place. Reject: a passing test with a helper copied into the spec. -> rules `helper-in-spec`, `duplicate`, `location`.
@@ -83,10 +83,11 @@ Copy `common/*` and the stack folder (`typescript-playwright/*`, `typescript-cyp
 .github/agents/sdet-reviewer.agent.md
 .github/hooks/quality-gate.json
 scripts/kit/framework-check.mjs, scripts/kit/quality-gate.mjs, scripts/kit/check-jtl.mjs
+scripts/kit/ci-check.mjs                     (the one CI command, see below)
 stories/approved-exceptions.md               (person-edited list; keep your own if you have one)
 kit.config.json                               (stack)
 ```
-Add `.work/` to `.gitignore`. **Commit the kit files** before the first agent session: the stop gate runs the committed copy of the check. Add `ci/azure-pipelines-kit-steps.yml` steps to the pipeline (checkout `fetchDepth: 0`).
+Add `.work/` to `.gitignore`. **Commit the kit files** before the first agent session: the stop gate runs the committed copy of the check. Add the CI check: see "CI: Azure DevOps version and plain local version" below.
 If the repo already has overlapping skills (for example `.agents/skills/new-test-from-story`), keep one: two skills for the same job confuse the agent.
 
 ## What runs where
@@ -100,6 +101,46 @@ If the repo already has overlapping skills (for example `.agents/skills/new-test
 
 Hooks only guard the agent session. The CI step is what makes it binding. Only the Copilot CLI column was run in the lab; the VS Code and JetBrains columns come from the documentation.
 
+## CI: Azure DevOps version and plain local version
+One command gives the verdict for a change: `node scripts/kit/ci-check.mjs`. It runs in two ways. Both run the same code, so they give the same verdict on the same commit.
+
+What the command does:
+- It compares the change with the base branch (`--base <ref>`). Default: the pull request target branch that Azure DevOps gives, else `origin/main`. An unknown base is exit 2, never "0 findings".
+- It takes the check script and the config **from the base branch**, not from the change. A change that weakens the check cannot judge itself.
+- It always runs the changed tests, 3 times (`--repeat N` changes the number). There is no option to skip the run.
+- It prints a short summary and writes `.work/CI-RESULT.json` (`status`, `base`, `head`, `findings`, `run`).
+
+| Exit code | Status | Meaning |
+|---|---|---|
+| 0 | `passed` | No findings. The changed tests ran and passed. |
+| 1 | `failed` | Findings: for example a weakened assertion, 0 tests run, a failed or flaky test, a changed human-owned file. |
+| 3 | `needs-human` | Every open finding waits on a person: a known-defect id that no person approved yet, or a vague acceptance criterion (no number, no exact text in the story) that has no test. The result file lists the ids and what the person must do for each (`waiting`). Still red. Any other finding in the mix gives `failed`. |
+| 2 | (no result file) | No verdict: unknown base, or wrong usage. Still red. |
+
+| | Azure DevOps version | Plain local version |
+|---|---|---|
+| **What you need** | Azure DevOps Server or Services, a pipeline, Node on the agent, the kit on the target branch | git and Node on your machine, the kit in the repo. No CI server |
+| **How to set up** | Copy `ci/azure-pipelines-example.yml` (or add the steps of `ci/azure-pipelines-kit-steps.yml` to your pipeline). Checkout with `fetchDepth: 0`. Make the pipeline a required check for the target branch (Azure Repos: branch policy, Build validation) | By hand: `git fetch origin`, then `node scripts/kit/ci-check.mjs`. Before every push: install the hook once with `node <kit folder>/ci/install-pre-push.mjs` (it copies `ci/pre-push` to `.git/hooks/`; works on Windows too, git runs hooks through its own sh) |
+| **Command** | `git show "origin/$(System.PullRequest.targetBranchName):scripts/kit/ci-check.mjs" > "$(Agent.TempDirectory)/ci-check.mjs" && node "$(Agent.TempDirectory)/ci-check.mjs"` | `node scripts/kit/ci-check.mjs` (other base: `--base origin/develop`; for the hook: `git config kit.ciBase origin/develop`) |
+| **What you see on red** | The step fails. Each finding is an error in the pipeline UI (the first 10; all are in the log). With the branch policy the pull request cannot be completed | The summary with every finding in the terminal, a non-zero exit code, and `.work/CI-RESULT.json`. With the hook: the push is blocked |
+| **Limits** | Binding only when the pipeline is a required check. Run once in a real Azure DevOps pipeline so far (that run found the vague-AC gap described below); the self-tests set the Azure DevOps variables by hand. A pull request can also change the pipeline file: keep `azure-pipelines.yml` in `protected` (the check then reports the change) | **Not binding.** `git push --no-verify` skips the hook, and a person can remove it. A local `origin/main` can be old: fetch first. Files that are not committed are judged too. Use it for a fast answer; only a server pipeline is binding |
+
+**Approval of a known defect in CI.** Exit 3 means: a person adds the id to `stories/approved-exceptions.md` **on the base branch first** (a small pull request of their own, or a cherry-pick). Then the change takes the base branch over (merge or rebase; an Azure DevOps pull request build does this by itself) and the same change is green. An approval that exists only on the work branch does not count: the check reports it as `protected`.
+
+**A vague acceptance criterion in CI (17.12, found in the first real pipeline run).** `.work/` is git-ignored, so a pipeline checkout has no `.work/STATE.md`: the rows `question` and `later: <reason>` do not exist there. The command therefore does not ask for them:
+- A vague AC with no test, in a change that is clean otherwise, ends as `needs-human` (exit 3), not as `failed`. A person then does one of two things **on the base branch**: puts a number or an exact text into the story (then the AC gets a test), or lists the AC id in `stories/approved-exceptions.md` (then the AC may wait and the same change is green; the result names it under `allowedToWait`).
+- Any AC id that a person listed in `stories/approved-exceptions.md` may wait in CI without a STATE.md row. The list is read as it is on the base: a line added inside the change is `protected`, so an agent cannot list an id itself.
+- Nothing else changed. A clear (not vague) AC with no test and no listing is `failed` (`ac-coverage`). A vague AC that gets a tagged test is `failed` (`vague-ac-tested`).
+- In the agent session the rule is as before: the check and the stop gate still ask for the STATE.md row (`question`, or `later: <reason>` for a listed id).
+
+**Limits of the command.**
+- A stack with its own trace script (`traceCommand`, the Playwright config) does not use the built-in AC guard, so nothing in this section applies there. The trace script is your own: when it reports a vague AC with no test as a missing test, the finding is `trace` and the command ends as `failed`, not `needs-human`, while that AC is open; a listing in `stories/approved-exceptions.md` does not change that. A person fixes the story, or the trace script must leave such an AC out. This was not changed and has no self-test.
+- A local run can differ from the pipeline in one case: when your `.work/STATE.md` has a `question` row for a vague AC, the local command has no finding for it (`passed`), and the pipeline, which has no STATE.md, says `needs-human`.
+- When no test file changed, there is nothing to run: the rules are checked and the result says `run: null`. Run your full suite in its own pipeline step.
+- First install: the base branch has no kit yet, so the command ends with exit 2. A person puts the kit on the base branch before the check becomes required.
+- The pipeline step takes `ci-check.mjs` from the target branch. Started from the worktree (as the local version does), a changed `ci-check.mjs` hands over to the copy from the base, but a copy that was replaced fully cannot be stopped from inside. This is one more reason why only the server pipeline is binding.
+- The Azure DevOps variable names (`System.PullRequest.targetBranchName`, `System.PullRequest.TargetBranch`, `Build.Reason`, `Agent.TempDirectory`, `TF_BUILD`) come from the documentation. On 17.12 the step ran in 4 pull request builds on a local Azure DevOps Server and `System.PullRequest.targetBranchName` worked there. Azure DevOps Services (the cloud version) was not run.
+
 ## Recommended settings (VS Code, company policy permitting; not tested in the lab)
 - `chat.agent.maxRequests`: raise from 25 (for example 60) so the agent can finish the check loop.
 - `github.copilot.chat.codesearch.enabled`: true (better reuse search).
@@ -110,7 +151,7 @@ Hooks only guard the agent session. The CI step is what makes it binding. Only t
 ### Rule `retry-exact` (17.12)
 Found in a real run: asked for an exact count, the agent wrapped "create a record, then compare" in a retry, so a later try could hide a wrong count, and the gate passed it. Now rejected in all stacks: a retry block (`expect.poll`, `toPass`, Awaitility `until` / `untilAsserted`, a Cypress `should` callback, a `retry...` / `eventually...` helper) that also changes data, and a loop that acts and asserts inside `try/catch`. Still fine: a poll that only reads, auto-waiting checks, a data-driven loop. Turn off with `"retryExact": false`. Limit: data changes are recognised by method name (create, post, put, patch, delete, remove, insert, save, submit, send, `cy.request`).
 
-`node --test kit/tests/kit.test.mjs` builds small temp repos and checks that each rule fires and that a clean change passes (89 tests).
+`node --test kit/tests/kit.test.mjs` builds small temp repos and checks that each rule fires and that a clean change passes (102 tests).
 
 See `LAB-RESULTS.md` for every run with numbers.
 

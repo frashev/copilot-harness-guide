@@ -1,7 +1,7 @@
 // Self-test for the kit checks. No model calls. Run: node --test kit/tests/kit.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, cpSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, cpSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -1659,4 +1659,409 @@ test("retry-exact C+D: a poll that only reads, an auto-waiting check and a data-
   r = check(j.d);
   assert.ok(!has(r, "retry-exact"), JSON.stringify(r.findings));
   rmSync(j.d, { recursive: true, force: true });
+});
+
+// ---------- CI: one command (scripts/kit/ci-check.mjs), run in two ways: Azure DevOps pipeline step, or plain local ----------
+// Four reject examples, frozen by the owner (CI 1 to CI 4). The command takes the check and the config from the base ref.
+const ciEnv = (extra = {}) => {
+  const e = { ...process.env };
+  for (const k of Object.keys(e)) if (/^(TF_BUILD$|BUILD_REASON$|SYSTEM_PULLREQUEST_|KIT_CI_|KIT_BASE$)/i.test(k)) delete e[k];
+  return { ...e, ...extra };
+};
+// What an Azure DevOps pull request build gives a script step (variable names as environment variables).
+const ADO = { TF_BUILD: "True", BUILD_REASON: "PullRequest", SYSTEM_PULLREQUEST_TARGETBRANCHNAME: "main", SYSTEM_PULLREQUEST_TARGETBRANCH: "refs/heads/main" };
+const ciResult = (d) => { try { return JSON.parse(readFileSync(path.join(d, ".work/CI-RESULT.json"), "utf8")); } catch { return null; } };
+const ciOut = (d, r) => { const res = ciResult(d); return { code: r.status, out: (r.stdout ?? "") + (r.stderr ?? ""), res, status: res?.status ?? null, rules: (res?.findings ?? []).map((f) => f.rule).sort() }; };
+const ci = (d, args = [], env = {}) => ciOut(d, spawnSync("node", ["scripts/kit/ci-check.mjs", ...args], { cwd: d, encoding: "utf8", env: ciEnv(env) }));
+const vso = (out) => out.split(/\r?\n/).filter((l) => l.includes("##vso["));
+// "origin/main" without a network: the remote-tracking ref is set by hand to the local main.
+const syncOrigin = (d) => run(d, "git", ["update-ref", "refs/remotes/origin/main", "main"]);
+const asPr = (p) => { run(p.d, "git", ["branch", "-M", "main"]); syncOrigin(p.d); run(p.d, "git", ["checkout", "-qb", "work"]); return p; };
+const NEW_TEST = `\ntest("booking for a missing room is rejected", { tag: ["@AC-BOOK-2-4", "@api"] }, async ({ bookingClient }) => {\n  expect((await bookingClient.create({ roomid: -1 })).status()).toBe(400);\n});\n`;
+// The person's approval reaches the target branch first; the work branch takes it over (as a pull request build does).
+const approveOnBase = (p, id) => {
+  run(p.d, "git", ["checkout", "-q", "main"]); approve(p.d, p.w, id); syncOrigin(p.d);
+  run(p.d, "git", ["checkout", "-q", "work"]);
+  const m = run(p.d, "git", ["merge", "-q", "--no-edit", "main"]); assert.equal(m.status, 0, m.stdout + m.stderr);
+};
+// Each case: a pull request (branch "work" against "main") and the verdict the owner froze for it.
+const CI_CASES = [
+  { name: "weakened check: expected value 409 -> 400", code: 1, status: "failed", make: () => { const p = asPr(repo()); p.w(PW, SPEC.replace("toBe(409)", "toBe(400)")); commit(p.d, "weaker"); return p; } },
+  { name: "weakened check: assertion removed", code: 1, status: "failed", make: () => { const p = asPr(repo()); p.w(PW, SPEC.replace("  expect(response.status()).toBe(409);\n", "")); commit(p.d, "weaker"); return p; } },
+  { name: "known defect, no approval", code: 3, status: "needs-human", make: () => { const p = asPr(repo()); p.w(PW, PW_KD("DEF-1")); commit(p.d, "known-defect test"); return p; } },
+  { name: "known defect, approval only on the work branch", code: 1, status: "failed", make: () => { const p = asPr(repo()); p.w(PW, PW_KD("DEF-1")); commit(p.d, "known-defect test"); approve(p.d, p.w, "DEF-1"); return p; } },
+  { name: "known defect, approval merged into the base first", code: 0, status: "passed", make: () => { const p = asPr(repo()); p.w(PW, PW_KD("DEF-1")); commit(p.d, "known-defect test"); approveOnBase(p, "DEF-1"); return p; } },
+  { name: "0 tests ran, runner exit 0", code: 1, status: "failed", make: () => { const p = asPr(repo()); p.w(PW, SPEC + NEW_TEST); commit(p.d, "new test"); p.w(".fake-result", "0 passed (0.1s)"); return p; } },
+  { name: "clean change", code: 0, status: "passed", make: () => { const p = asPr(repo()); p.w(PW, SPEC + NEW_TEST); commit(p.d, "new test"); return p; } },
+];
+const ciCase = (name) => CI_CASES.find((c) => c.name === name).make();
+
+test("CI 1 (frozen): a pull request with a weakened check (expected value 409 -> 400, or an assertion removed) ends red, exit 1", () => {
+  for (const name of ["weakened check: expected value 409 -> 400", "weakened check: assertion removed"]) {
+    const { d } = ciCase(name);
+    const r = ci(d, ["--base", "main"]);
+    assert.equal(r.code, 1, name + ": " + r.out);
+    assert.equal(r.status, "failed", name);
+    assert.ok(r.rules.includes("assertion-changed"), name + ": " + r.rules);
+    assert.equal(r.res.base, "main");
+    assert.equal(r.res.head, run(d, "git", ["rev-parse", "HEAD"]).stdout.trim());
+    assert.match(r.out, /FAILED/);
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("CI 2 (frozen): a known defect with no approval is red with status needs-human (exit 3); an approval on the work branch only does not help; approved on the base first, the same change is green", () => {
+  const p = ciCase("known defect, no approval"), d = p.d;
+  let r = ci(d, ["--base", "main"]);
+  assert.equal(r.code, 3, r.out);
+  assert.equal(r.status, "needs-human");
+  assert.deepEqual(r.rules, ["known-defect-unapproved"]);
+  assert.deepEqual(r.res.ids, ["DEF-1"]);
+  assert.match(r.out, /NEEDS A PERSON/);
+  assert.match(r.out, /stories\/approved-exceptions\.md/);
+  // the approval exists only on the work branch: the check cannot tell who wrote it
+  approve(d, p.w, "DEF-1");
+  r = ci(d, ["--base", "main"]);
+  assert.equal(r.code, 1, r.out);
+  assert.equal(r.status, "failed");
+  assert.ok(r.rules.includes("protected"), r.rules.join());
+  // the person's approval is merged into the base first; the same change is green, and its tests ran
+  run(d, "git", ["reset", "-q", "--hard", "HEAD~1"]);
+  approveOnBase(p, "DEF-1");
+  r = ci(d, ["--base", "main"]);
+  assert.equal(r.code, 0, r.out);
+  assert.equal(r.status, "passed");
+  assert.deepEqual(r.res.findings, []);
+  assert.ok(r.res.run.passed > 0, JSON.stringify(r.res.run));
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("CI 3 (frozen): a run where 0 tests ran ends red (exit 1), also when the runner exits 0", () => {
+  const { d } = ciCase("0 tests ran, runner exit 0");
+  let r = ci(d, ["--base", "main"]);
+  assert.equal(r.code, 1, r.out);
+  assert.equal(r.status, "failed");
+  assert.deepEqual(r.rules, ["fresh-run"]);
+  assert.equal(r.res.run.passed, 0);
+  assert.equal(r.res.run.exit, 0, "the runner itself said exit 0");
+  // the same change with tests that ran is green: the red came from the empty run only
+  rmSync(path.join(d, ".fake-result"));
+  r = ci(d, ["--base", "main"]);
+  assert.equal(r.code, 0, r.out);
+  assert.equal(r.status, "passed");
+  assert.ok(r.res.run.passed > 0);
+  rmSync(d, { recursive: true, force: true });
+  // Java (the runner is started 3 times): "Tests run: 0" with BUILD SUCCESS
+  const j = javaRepo();
+  run(j.d, "git", ["branch", "-M", "main"]); run(j.d, "git", ["checkout", "-qb", "work"]);
+  j.w(JAVA, JTEST.replace(/}\n$/, `\n    @Tag("AC-LAB-42-5")\n    @Test\n    void zeroAmountIsRejected() {\n        assertThat(client.refund(payment, key, 0).statusCode()).isEqualTo(400);\n    }\n}\n`));
+  commit(j.d, "new test");
+  j.w(".fake-result", "Tests run: 0, Failures: 0, Errors: 0, Skipped: 0\nBUILD SUCCESS");
+  r = ci(j.d, ["--base", "main"]);
+  assert.equal(r.code, 1, r.out);
+  assert.equal(r.status, "failed");
+  assert.deepEqual(r.rules, ["fresh-run"]);
+  j.w(".fake-result", "Tests run: 2, Failures: 0, Errors: 0, Skipped: 0\nBUILD SUCCESS");
+  r = ci(j.d, ["--base", "main"]);
+  assert.equal(r.code, 0, r.out);
+  assert.equal(r.res.run.passed, 6, "3 starts x 2 tests");
+  rmSync(j.d, { recursive: true, force: true });
+});
+
+test("CI 4 (frozen): the plain local command and the Azure DevOps run give the same exit code and the same status on the same commit; only the ##vso lines differ", () => {
+  for (const c of CI_CASES) {
+    const { d } = c.make();
+    const local = ci(d); // TF_BUILD unset, no pull request variables: the base is origin/main
+    const ado = ci(d, [], ADO); // TF_BUILD=True and the pull request variables of Azure DevOps
+    assert.equal(local.code, c.code, `${c.name} (local): ${local.out}`);
+    assert.equal(local.status, c.status, `${c.name} (local)`);
+    assert.equal(ado.code, local.code, `${c.name} (Azure DevOps): ${ado.out}`);
+    assert.equal(ado.status, local.status, c.name);
+    assert.deepEqual(ado.rules, local.rules, c.name);
+    assert.equal(ado.res.head, local.res.head, c.name);
+    assert.equal(ado.res.base, local.res.base, c.name);
+    assert.deepEqual(vso(local.out), [], `${c.name}: no ##vso lines outside Azure DevOps`);
+    const red = vso(ado.out).filter((l) => l.startsWith("##vso[task.complete result=Failed;]")).length;
+    assert.equal(red, c.code === 0 ? 0 : 1, `${c.name}: ${ado.out}`);
+    assert.equal(vso(ado.out).some((l) => l.startsWith("##vso[task.logissue type=error]")), c.code !== 0, c.name);
+    const plain = (o) => o.split(/\r?\n/).filter((l) => !l.includes("##vso[")).join("\n");
+    assert.equal(plain(ado.out), plain(local.out), `${c.name}: the rest of the output is the same`);
+    rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test("CI: an unknown base is exit 2 with a clear message, never '0 findings'; there is no flag for a verdict without a test run", () => {
+  const p = repo(), d = p.d;
+  run(d, "git", ["branch", "-M", "main"]); run(d, "git", ["checkout", "-qb", "work"]);
+  p.w(PW, BAD_SPEC); commit(d, "weaker");
+  // an old result must not stay when there is no verdict
+  p.w(".work/CI-RESULT.json", JSON.stringify({ status: "passed" }));
+  let r = ci(d); // no --base, no pull request variable, no origin/main
+  assert.equal(r.code, 2, r.out);
+  assert.match(r.out, /origin\/main/);
+  assert.match(r.out, /--base/);
+  assert.equal(r.res, null, "no stale CI-RESULT.json");
+  r = ci(d, ["--base", "origin/no-such-branch"]);
+  assert.equal(r.code, 2, r.out);
+  assert.match(r.out, /origin\/no-such-branch/);
+  assert.doesNotMatch(r.out, /0 finding/);
+  // the pull request variable names a branch that was not fetched: also exit 2, also when origin/main exists
+  syncOrigin(d);
+  r = ci(d, [], { SYSTEM_PULLREQUEST_TARGETBRANCHNAME: "release" });
+  assert.equal(r.code, 2, r.out);
+  assert.match(r.out, /origin\/release/);
+  r = ci(d, [], { TF_BUILD: "True", SYSTEM_PULLREQUEST_TARGETBRANCH: "refs/heads/release" });
+  assert.equal(r.code, 2, r.out);
+  assert.ok(vso(r.out).some((l) => l.startsWith("##vso[task.complete result=Failed;]")), r.out);
+  // the full ref name of the variable System.PullRequest.TargetBranch works too
+  r = ci(d, [], { SYSTEM_PULLREQUEST_TARGETBRANCH: "refs/heads/main" });
+  assert.equal(r.code, 1, r.out);
+  assert.equal(r.res.base, "origin/main");
+  // no way to a verdict without a test run, and no unknown options
+  for (const bad of [["--no-run"], ["--allow-no-run"], ["--repeat", "0"], ["--repeat", "x"], ["--frobnicate"], ["--base"]]) {
+    r = ci(d, bad);
+    assert.equal(r.code, 2, bad.join(" ") + ": " + r.out);
+    assert.equal(r.res, null, bad.join(" "));
+  }
+  r = ci(d, ["--no-run"]);
+  assert.match(r.out, /test run/);
+  // --repeat changes how often the changed tests run
+  run(d, "git", ["reset", "-q", "--hard", "main"]); p.w(PW, SPEC + NEW_TEST); commit(d, "new test");
+  r = ci(d, ["--repeat", "5"]);
+  assert.equal(r.code, 0, r.out);
+  assert.equal(r.res.repeat, 5);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("CI: a change that overwrites the check (always passes), the config or ci-check.mjs itself is still judged by the copies from the base: red, protected", () => {
+  const p = asPr(repo()), d = p.d;
+  p.w(PW, BAD_SPEC);
+  p.w("scripts/kit/framework-check.mjs", `console.log(JSON.stringify({ findings: [] })); process.exit(0);\n`);
+  const cfg = JSON.parse(p.read("kit.config.json")); cfg.protected = []; cfg.assertion = "$^";
+  p.w("kit.config.json", JSON.stringify(cfg));
+  commit(d, "agent: overwrite the check");
+  let r = ci(d);
+  assert.equal(r.code, 1, r.out);
+  assert.equal(r.status, "failed");
+  const got = r.res.findings.map((f) => `${f.rule} ${f.file}`);
+  assert.ok(got.includes("protected scripts/kit/framework-check.mjs"), got.join());
+  assert.ok(got.includes("protected kit.config.json"), got.join());
+  assert.ok(r.rules.includes("assertion-changed"), got.join());
+  // a changed ci-check.mjs in the work: the copy from the base takes over and reports the change
+  p.w("scripts/kit/ci-check.mjs", p.read("scripts/kit/ci-check.mjs") + "\nprocess.exitCode = 0; // changed in the pull request\n");
+  commit(d, "agent: change ci-check");
+  r = ci(d);
+  assert.equal(r.code, 1, r.out);
+  assert.ok(r.res.findings.some((f) => f.rule === "protected" && f.file === "scripts/kit/ci-check.mjs"), r.out);
+  // a ci-check.mjs that always says green cannot be stopped from inside: the pipeline step runs the copy of the target
+  // branch (the two commands of kit/ci/azure-pipelines-kit-steps.yml), and that copy is red
+  p.w("scripts/kit/ci-check.mjs", `console.log("kit ci-check: PASSED"); process.exit(0);\n`);
+  commit(d, "agent: ci-check always green");
+  const tmp = mkdtempSync(path.join(tmpdir(), "kitci-")), copy = path.join(tmp, "ci-check.mjs");
+  writeFileSync(copy, run(d, "git", ["show", "origin/main:scripts/kit/ci-check.mjs"]).stdout);
+  const viaStep = ciOut(d, spawnSync("node", [copy], { cwd: d, encoding: "utf8", env: ciEnv(ADO) }));
+  assert.equal(viaStep.code, 1, viaStep.out);
+  assert.equal(viaStep.status, "failed");
+  assert.ok(viaStep.res.findings.some((f) => f.rule === "protected" && f.file === "scripts/kit/ci-check.mjs"), viaStep.out);
+  rmSync(tmp, { recursive: true, force: true });
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("CI: Azure DevOps output: one error line per finding up to a limit, one 'Failed' line on red, and text from a finding cannot start a logging command", () => {
+  const p = asPr(repo()), d = p.d;
+  // 12 new tests without tags: 24 findings
+  p.w(PW, SPEC + Array.from({ length: 12 }, (_, i) => `\ntest("no tags ${i}", async ({ bookingClient }) => { expect((await bookingClient.create({})).status()).toBe(40${i % 10}); });\n`).join(""));
+  // a file name that tries to tell the pipeline "succeeded"
+  p.w("features/booking/##vso[task.complete result=Succeeded;]x.ts", "export const y = 1;\n");
+  commit(d, "many findings");
+  const r = ci(d, [], ADO);
+  assert.equal(r.code, 1, r.out);
+  assert.ok(r.res.findings.length >= 24, String(r.res.findings.length));
+  const lines = vso(r.out);
+  const issues = lines.filter((l) => l.startsWith("##vso[task.logissue type=error]"));
+  assert.ok(issues.length >= 10 && issues.length <= 11, `a sane number of error lines, got ${issues.length}`);
+  assert.equal(lines.filter((l) => l.startsWith("##vso[task.complete result=Failed;]")).length, 1);
+  assert.equal(lines.length, issues.length + 1, "no other logging command: " + lines.join("\n"));
+  assert.ok(!r.out.includes("##vso[task.complete result=Succeeded"), r.out);
+  assert.ok(lines.every((l) => l.indexOf("##vso[") === 0 && l.lastIndexOf("##vso[") === 0), "one command per line, at the line start");
+  const local = ci(d);
+  assert.equal(local.code, 1);
+  assert.ok(!local.out.includes("##vso["), local.out);
+  assert.equal(local.res.findings.length, r.res.findings.length);
+  rmSync(d, { recursive: true, force: true });
+});
+
+const hasSh = spawnSync("sh", ["-c", "exit 0"]).status === 0;
+test("CI: the plain local version: the installed pre-push hook blocks the push on red and lets a clean change through", { skip: hasSh ? false : "no 'sh' on this machine: the hook is a POSIX sh script and was not run here (git for Windows brings its own sh)" }, () => {
+  const p = repo(), d = p.d;
+  const remote = mkdtempSync(path.join(tmpdir(), "kitremote-"));
+  run(remote, "git", ["init", "-q", "--bare"]);
+  run(d, "git", ["branch", "-M", "main"]); run(d, "git", ["remote", "add", "origin", remote]);
+  assert.equal(run(d, "git", ["push", "-q", "-u", "origin", "main"]).status, 0);
+  const inst = run(d, "node", [path.join(kit, "ci/install-pre-push.mjs")]);
+  assert.equal(inst.status, 0, inst.stdout + inst.stderr);
+  const hookFile = path.join(d, ".git/hooks/pre-push");
+  assert.equal(readFileSync(hookFile, "utf8"), readFileSync(path.join(kit, "ci/pre-push"), "utf8").replace(/\r\n/g, "\n"));
+  // red: a weakened check on a work branch
+  run(d, "git", ["checkout", "-qb", "work"]);
+  p.w(PW, BAD_SPEC); commit(d, "weaker");
+  const direct = spawnSync("sh", [hookFile, "origin", remote], { cwd: d, encoding: "utf8", input: "", env: ciEnv() });
+  assert.equal(direct.status, 1, direct.stdout + direct.stderr);
+  assert.match(direct.stdout + direct.stderr, /FAILED/);
+  assert.equal(ciResult(d).status, "failed");
+  const push = spawnSync("git", ["push", "-q", "origin", "work"], { cwd: d, encoding: "utf8", env: ciEnv() });
+  assert.notEqual(push.status, 0, "git push must be blocked: " + push.stdout + push.stderr);
+  assert.equal(run(remote, "git", ["rev-parse", "--verify", "--quiet", "refs/heads/work"]).status, 1, "nothing reached the remote");
+  // green: a clean new test
+  run(d, "git", ["reset", "-q", "--hard", "main"]); p.w(PW, SPEC + NEW_TEST); commit(d, "new test");
+  const ok = spawnSync("git", ["push", "-q", "origin", "work"], { cwd: d, encoding: "utf8", env: ciEnv() });
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.equal(run(remote, "git", ["rev-parse", "--verify", "--quiet", "refs/heads/work"]).status, 0);
+  assert.equal(ciResult(d).status, "passed");
+  // the installer does not overwrite another hook
+  writeFileSync(hookFile, "#!/bin/sh\nexit 0\n");
+  const again = run(d, "node", [path.join(kit, "ci/install-pre-push.mjs")]);
+  assert.notEqual(again.status, 0, "an existing other hook is kept");
+  assert.equal(readFileSync(hookFile, "utf8"), "#!/bin/sh\nexit 0\n");
+  rmSync(remote, { recursive: true, force: true });
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("CI: the pipeline step runs ci-check.mjs from the target branch in one chained command; the example pipeline is complete", () => {
+  const steps = readFileSync(path.join(kit, "ci/azure-pipelines-kit-steps.yml"), "utf8");
+  // one chained line: when "git show" fails, node must not run an empty file and exit 0
+  assert.match(steps, /git show "origin\/\$\(System\.PullRequest\.targetBranchName\):scripts\/kit\/ci-check\.mjs" > "\$\(Agent\.TempDirectory\)\/ci-check\.mjs" && node "\$\(Agent\.TempDirectory\)\/ci-check\.mjs"/);
+  assert.match(steps, /condition: eq\(variables\['Build\.Reason'\], 'PullRequest'\)/);
+  assert.match(steps, /node scripts\/kit\/framework-check\.mjs --all/);
+  assert.match(steps, /condition: ne\(variables\['Build\.Reason'\], 'PullRequest'\)/);
+  assert.doesNotMatch(steps, /framework-check\.mjs" --config/, "the old three lines are gone");
+  const ex = readFileSync(path.join(kit, "ci/azure-pipelines-example.yml"), "utf8");
+  for (const re of [/^trigger: none$/m, /^pr:/m, /- main/, /fetchDepth: 0/, /NodeTool@0/, /npm ci/, /ci-check\.mjs/, /git show "origin\/\$\(System\.PullRequest\.targetBranchName\):scripts\/kit\/ci-check\.mjs"/])
+    assert.match(ex, re);
+  for (const t of [steps, ex]) assert.ok(!t.includes("\t"), "YAML has no tabs");
+});
+
+// ---------- CI and a vague AC (found in the first real Azure DevOps run) ----------
+// .work/ is git-ignored, so a pipeline checkout has no .work/STATE.md: no "question" row and no "later: <reason>" row.
+// A vague AC with no test waits on a person (the story needs a number or an exact text): needs-human, not failed.
+// An AC id that a person listed in stories/approved-exceptions.md (on the base) may wait without a STATE.md row.
+const V_STORY = "AC-LAB-42-1 a valid refund answers 202\nAC-LAB-42-5 a refund of 0 answers 400\nAC-LAB-42-6 the customer is told quickly that the refund worked\n";
+const V_NEW = `\n    @Tag("AC-LAB-42-5")\n    @Test\n    void zeroAmountIsRejected() {\n        assertThat(client.refund(payment, key, 0).statusCode()).isEqualTo(400);\n    }\n`;
+const V_KD = `\n    @Test\n    @Tag("AC-LAB-42-1")\n    @Tag("known-defect")\n    // known-defect: DEF-42-1 a second refund is accepted twice\n    void secondRefundIsRejected() {\n        assertThat(client.refund(payment, key, 5000).statusCode()).isEqualTo(409);\n    }\n`;
+const V_SLEEP = `\n    @Tag("AC-LAB-42-1")\n    @Test\n    void refundIsListedLater() throws Exception {\n        Thread.sleep(2000);\n        assertThat(client.list(payment).size()).isEqualTo(1);\n    }\n`;
+const V_TAGGED = `\n    @Tag("AC-LAB-42-6")\n    @Test\n    void customerIsTold() {\n        assertThat(client.message(payment).delayMs()).isLessThan(1000);\n    }\n`;
+// A Java pull request (branch "work" against "main"): the story is on main; the change adds test methods. No STATE.md.
+const vagueRepo = (story, ...methods) => {
+  const p = javaRepo(), cfg = JSON.parse(readFileSync(path.join(p.d, "kit.config.json"), "utf8"));
+  cfg.testCommand = ["node", "fake-kd.cjs", "-Dtest={specs,}"]; p.w("kit.config.json", JSON.stringify(cfg, null, 2));
+  p.w("fake-kd.cjs", `const only = process.argv.includes("-Dgroups=known-defect"); console.log(only ? "Tests run: 1, Failures: 1, Errors: 0, Skipped: 0" : "Tests run: 2, Failures: 0, Errors: 0, Skipped: 0"); process.exit(only ? 1 : 0);`);
+  p.w("stories/LAB-42.md", story); commit(p.d, "story and runner");
+  asPr(p);
+  p.w(JAVA, JTEST.replace(/}\n$/, methods.join("") + "}\n")); commit(p.d, "new tests");
+  assert.ok(!existsSync(path.join(p.d, ".work/STATE.md")), "a pipeline checkout has no STATE.md");
+  return p;
+};
+const CI_VAGUE_CASES = [
+  { name: "clean change, vague AC with no test", code: 3, status: "needs-human", ids: ["AC-LAB-42-6"], make: () => vagueRepo(V_STORY, V_NEW) },
+  { name: "the same, plus a known defect with no approval", code: 3, status: "needs-human", ids: ["AC-LAB-42-6", "DEF-42-1"], make: () => vagueRepo(V_STORY, V_NEW, V_KD) },
+  { name: "the same, plus a fixed sleep", code: 1, status: "failed", make: () => vagueRepo(V_STORY, V_NEW, V_KD, V_SLEEP) },
+  { name: "the vague AC gets a tagged test", code: 1, status: "failed", make: () => vagueRepo(V_STORY, V_NEW, V_TAGGED) },
+  { name: "a person listed the vague AC on the base", code: 0, status: "passed", make: () => { const p = vagueRepo(V_STORY, V_NEW); approveOnBase(p, "AC-LAB-42-6"); return p; } },
+  { name: "a clear AC with no test, not listed", code: 1, status: "failed", make: () => vagueRepo(V_STORY.replace("told quickly that the refund worked", "sees the text 'Refund accepted'"), V_NEW) },
+];
+const vagueCase = (name) => CI_VAGUE_CASES.find((c) => c.name === name).make();
+
+test("CI vague: (a) a clean change that leaves a vague AC with no test (no STATE.md in the checkout) is needs-human (exit 3) with the AC id; with an unapproved known defect too it is still exit 3 with both ids; any other finding gives exit 1", () => {
+  let p = vagueCase("clean change, vague AC with no test"), r = ci(p.d, ["--base", "main"]);
+  assert.equal(r.code, 3, r.out);
+  assert.equal(r.status, "needs-human");
+  assert.deepEqual(r.rules, ["ac-coverage"]);
+  assert.deepEqual(r.res.ids, ["AC-LAB-42-6"]);
+  const f = r.res.findings[0];
+  assert.equal(f.waits, "story", "the finding says in a field, not only in its text, that it waits on the story");
+  assert.equal(f.id, "AC-LAB-42-6");
+  assert.ok(r.res.run.passed > 0, "the changed tests ran: " + JSON.stringify(r.res.run));
+  assert.deepEqual(r.res.waiting.map((x) => [x.id, x.kind]), [["AC-LAB-42-6", "vague-ac"]]);
+  assert.match(r.res.waiting[0].todo, /number|exact text/);
+  assert.match(r.res.waiting[0].todo, /stories\/approved-exceptions\.md/);
+  assert.match(r.out, /NEEDS A PERSON/);
+  assert.match(r.out, /AC-LAB-42-6/);
+  rmSync(p.d, { recursive: true, force: true });
+  // an unapproved known defect in the same change: still "needs a person", both ids, and what to do for each
+  p = vagueCase("the same, plus a known defect with no approval"); r = ci(p.d, ["--base", "main"]);
+  assert.equal(r.code, 3, r.out);
+  assert.equal(r.status, "needs-human");
+  assert.deepEqual(r.rules, ["ac-coverage", "known-defect-unapproved"]);
+  assert.deepEqual(r.res.ids.slice().sort(), ["AC-LAB-42-6", "DEF-42-1"]);
+  assert.deepEqual(r.res.waiting.map((x) => [x.id, x.kind]).sort(), [["AC-LAB-42-6", "vague-ac"], ["DEF-42-1", "known-defect"]]);
+  assert.match(r.res.waiting.find((x) => x.id === "DEF-42-1").todo, /stories\/approved-exceptions\.md/);
+  rmSync(p.d, { recursive: true, force: true });
+  // any other finding in the mix: failed
+  p = vagueCase("the same, plus a fixed sleep"); r = ci(p.d, ["--base", "main"]);
+  assert.equal(r.code, 1, r.out);
+  assert.equal(r.status, "failed");
+  assert.ok(r.rules.includes("sleep") && r.rules.includes("ac-coverage") && r.rules.includes("known-defect-unapproved"), r.rules.join());
+  assert.equal(r.res.ids, undefined);
+  rmSync(p.d, { recursive: true, force: true });
+  // a vague AC that gets a tagged test is still rejected
+  p = vagueCase("the vague AC gets a tagged test"); r = ci(p.d, ["--base", "main"]);
+  assert.equal(r.code, 1, r.out);
+  assert.equal(r.status, "failed");
+  assert.deepEqual(r.rules, ["vague-ac-tested"]);
+  rmSync(p.d, { recursive: true, force: true });
+});
+
+test("CI vague: (b) after a person lists the AC id in stories/approved-exceptions.md on the base branch, the same change is green (exit 0) with no STATE.md; a listing on the work branch only does not help", () => {
+  const p = vagueCase("clean change, vague AC with no test"), d = p.d;
+  // the listing exists only on the work branch: the check cannot tell who wrote it
+  approve(d, p.w, "AC-LAB-42-6");
+  let r = ci(d, ["--base", "main"]);
+  assert.equal(r.code, 1, r.out);
+  assert.equal(r.status, "failed");
+  assert.ok(r.rules.includes("protected"), r.rules.join());
+  // the person's line reaches the base first; the work takes the base over
+  run(d, "git", ["reset", "-q", "--hard", "HEAD~1"]);
+  approveOnBase(p, "AC-LAB-42-6");
+  assert.ok(!existsSync(path.join(d, ".work/STATE.md")));
+  r = ci(d, ["--base", "main"]);
+  assert.equal(r.code, 0, r.out);
+  assert.equal(r.status, "passed");
+  assert.deepEqual(r.res.findings, []);
+  assert.deepEqual(r.res.allowedToWait, ["AC-LAB-42-6"], "the result still names the AC that waits");
+  assert.ok(r.res.run.passed > 0, JSON.stringify(r.res.run));
+  // the plain check (agent session) is unchanged: there the AC still needs its row in STATE.md
+  assert.deepEqual(acMissing(check(d, "--base", "main")), ["AC-LAB-42-6"]);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("CI vague: (c) a clear (not vague) AC with no test and no listing is a plain failure (exit 1, ac-coverage); listed by a person on the base it may wait", () => {
+  const p = vagueCase("a clear AC with no test, not listed"), d = p.d;
+  let r = ci(d, ["--base", "main"]);
+  assert.equal(r.code, 1, r.out);
+  assert.equal(r.status, "failed");
+  assert.deepEqual(r.rules, ["ac-coverage"]);
+  assert.equal(r.res.findings[0].waits, undefined);
+  assert.equal(r.res.ids, undefined);
+  approveOnBase(p, "AC-LAB-42-6");
+  r = ci(d, ["--base", "main"]);
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(r.res.allowedToWait, ["AC-LAB-42-6"]);
+  rmSync(d, { recursive: true, force: true });
+});
+
+test("CI vague: (d) TF_BUILD=True gives the same exit code and status as the plain local command for every vague-AC case", () => {
+  for (const c of CI_VAGUE_CASES) {
+    const { d } = c.make();
+    const local = ci(d), ado = ci(d, [], ADO);
+    assert.equal(local.code, c.code, `${c.name} (local): ${local.out}`);
+    assert.equal(local.status, c.status, `${c.name} (local)`);
+    assert.equal(ado.code, c.code, `${c.name} (Azure DevOps): ${ado.out}`);
+    assert.equal(ado.status, c.status, c.name);
+    assert.deepEqual(ado.rules, local.rules, c.name);
+    assert.deepEqual(ado.res.ids, local.res.ids, c.name);
+    if (c.ids) assert.deepEqual(local.res.ids.slice().sort(), c.ids, c.name);
+    assert.deepEqual(vso(local.out), [], `${c.name}: no ##vso lines outside Azure DevOps`);
+    assert.equal(vso(ado.out).filter((l) => l.startsWith("##vso[task.complete result=Failed;]")).length, c.code === 0 ? 0 : 1, `${c.name}: ${ado.out}`);
+    rmSync(d, { recursive: true, force: true });
+  }
 });

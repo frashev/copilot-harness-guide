@@ -1,0 +1,37 @@
+# A complete small pipeline for the kit check on pull requests. Copy it to the repository root as azure-pipelines.yml
+# (or merge the steps into your own pipeline), then make it a required check:
+#   Azure Repos: Project settings > Repositories > your repository > Policies > branch "main" > Build validation.
+#   Without that policy the result is shown, but a red pull request can still be completed.
+# The kit must already be on "main" (scripts/kit/, kit.config.json): the check always comes from the target branch.
+# Not run in a real Azure DevOps pipeline yet: adapt the pool and the install step to your project.
+
+# No run on a plain push.
+trigger: none
+
+# Pull requests into main. This block is for a repository on GitHub or Bitbucket. Azure Repos ignores it:
+# there the Build validation policy (above) starts the pipeline for a pull request.
+pr:
+  branches:
+    include:
+      - main
+
+pool:
+  vmImage: ubuntu-latest   # Azure DevOps Server: use your own pool, for example  name: Default
+
+steps:
+  - checkout: self
+    fetchDepth: 0          # full history: the check compares with the target branch
+
+  - task: NodeTool@0
+    displayName: Use Node.js 22
+    inputs:
+      versionSpec: 22.x
+
+  # Install what your tests need. Replace this line (for example Maven needs no npm step; a lab may need a docker start).
+  - script: npm ci
+    displayName: Install
+
+  # The kit check: one command, taken from the target branch. Red on a weakened test, 0 tests run, or a missing approval.
+  - script: git show "origin/$(System.PullRequest.targetBranchName):scripts/kit/ci-check.mjs" > "$(Agent.TempDirectory)/ci-check.mjs" && node "$(Agent.TempDirectory)/ci-check.mjs"
+    displayName: Kit check (changed specs x3, framework rules, traceability)
+    condition: eq(variables['Build.Reason'], 'PullRequest')

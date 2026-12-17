@@ -1,16 +1,22 @@
 # Add these steps to azure-pipelines.yml AFTER `npm ci` and `node docker/up.mjs`, BEFORE the full verify.
-# They run the same independent check as the agent's stop hook, so "done" is proven on the exact commit.
+# A complete small pipeline to copy: azure-pipelines-example.yml (next to this file).
 # Checkout needs history for the diff:  - checkout: self  /  fetchDepth: 0
-# Hardening 16.12: on a pull request, run the check script and the config FROM THE TARGET BRANCH, not the copies in the
-# pull request (a pull request that weakens the check must not judge itself). An unknown base is exit 2, never "0 findings".
-# A change to stories/approved-exceptions.md in the pull request is reported as "protected", also a person's approval:
-# put the approval on the target branch first (cherry-pick or a small pull request by a person), then this step is clean.
-# (These three lines were not run in a real pipeline yet. If your agent has no "origin/<branch>" ref, adapt the ref.)
+#
+# Pull request: ONE command, scripts/kit/ci-check.mjs. It is the binding verdict, and the same command a person runs
+# locally (see "CI: Azure DevOps version and plain local version" in the kit README).
+#  - The step takes ci-check.mjs FROM THE TARGET BRANCH (git show), and ci-check.mjs takes the check script and the
+#    config from the target branch too. A pull request that weakens any of them cannot judge itself.
+#  - "git show ... && node ..." is one chained command on purpose: if git show fails, node must not run an empty file.
+#  - The target branch comes from System.PullRequest.targetBranchName (ci-check.mjs reads it from the environment).
+#    An unknown base is exit 2, never "0 findings".
+#  - It runs the changed tests 3 times. Exit 0 = passed. Exit 1 = failed. Exit 3 = needs a person (a known-defect id
+#    with no approval). Exit 2 = no verdict. Every exit code other than 0 makes the step red.
+#  - A person's approval (stories/approved-exceptions.md) must be on the target branch first: a small pull request
+#    by a person, or a cherry-pick. An approval that is only in the pull request is reported as "protected".
+#  - Findings show as errors in the pipeline UI (##vso logging commands). All of them are in .work/CI-RESULT.json.
+# (This step ran on a local Azure DevOps Server on 17.12; Azure DevOps Services was not run. If your agent has no "origin/<branch>" ref, adapt the ref.)
 steps:
-  - script: |
-      git show "origin/$(System.PullRequest.targetBranchName):scripts/kit/framework-check.mjs" > "$(Agent.TempDirectory)/framework-check.mjs"
-      git show "origin/$(System.PullRequest.targetBranchName):kit.config.json" > "$(Agent.TempDirectory)/kit.config.json"
-      node "$(Agent.TempDirectory)/framework-check.mjs" --config "$(Agent.TempDirectory)/kit.config.json" --base "origin/$(System.PullRequest.targetBranchName)" --run --repeat 3
+  - script: git show "origin/$(System.PullRequest.targetBranchName):scripts/kit/ci-check.mjs" > "$(Agent.TempDirectory)/ci-check.mjs" && node "$(Agent.TempDirectory)/ci-check.mjs"
     displayName: Kit check (changed specs x3, framework rules, traceability)
     condition: eq(variables['Build.Reason'], 'PullRequest')
   - script: node scripts/kit/framework-check.mjs --all
