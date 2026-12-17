@@ -2,7 +2,7 @@
 
 Goal: GitHub Copilot writes tests that fit an existing framework, reuse its steps, and prove "done" with a check that a script runs, not the model. The hooks block agent edits to the check; the CI step is the binding gate.
 
-Status: **lab-tested, not yet used on a real product repo.** 90 lab runs on small synthetic projects (14.12 to 16.12, personal Copilot Free, Pro and Pro+ accounts, Copilot CLI; see `LAB-RESULTS.md`). No Enterprise account; hooks in VS Code, JetBrains and the desktop app were not tested. TypeScript part is aligned with `ado-playwright` (feature slices, `@AC-` tags, `scripts/trace.mjs`). The Java part was checked on 15.12 on a small JUnit 5 + REST-assured project against the refund lab API (5 tests pass; skip, sleep, raw HTTP, print, helper, missing or removed AC tag, changed assertion and failing or erroring tests are all caught). On 16.12 Copilot wrote the Java tests in 9 lab runs with real Maven (JUnit 5 tags); Cucumber with Java is still not run. Adapt the paths in `java/kit.config.json` to your framework.
+Status: **lab-tested, not yet used on a real product repo.** 101 lab runs on small synthetic projects (14.12 to 17.12, personal Copilot Free, Pro and Pro+ accounts, Copilot CLI; see `LAB-RESULTS.md`). No Enterprise account; hooks in VS Code, JetBrains and the desktop app were not tested. TypeScript part is aligned with `ado-playwright` (feature slices, `@AC-` tags, `scripts/trace.mjs`). The Java part was checked on 15.12 on a small JUnit 5 + REST-assured project against the refund lab API (5 tests pass; skip, sleep, raw HTTP, print, helper, missing or removed AC tag, changed assertion and failing or erroring tests are all caught). On 16.12 Copilot wrote the Java tests in 9 lab runs with real Maven (JUnit 5 tags); Cucumber with Java is still not run. Adapt the paths in `java/kit.config.json` to your framework.
 
 **AC guard (15.12, stricter since 16.12, see Hardening):** when a repo has no trace script (`traceCommand: null`, as in the Java part), the check itself makes sure every AC id in `stories/` has a tagged test (spec or `.feature`), or a STATE.md row `question` (vague AC only) or `later: <reason>` (person-approved id only). The stop hook runs the same check, so Copilot cannot finish with an AC silently dropped. Turn it off with `"acGuard": false`. Strict test-first (TDD) for SDET work is planned as an option, not on by default.
 
@@ -25,7 +25,7 @@ Status: **lab-tested, not yet used on a real product repo.** 90 lab runs on smal
 The stop gate re-runs the changed tests **3 times** (`gateRepeat`), because in the Pro round 5 of 6 kit and loop runs on the Playwright story failed when the judge repeated the tests. Runners without a repeat flag (Maven, Cypress) are started 3 times.
 
 ## Hardening (16.12)
-Two red-team runs found ways to get a green gate without proof. Six reject examples (frozen by the owner) now hold. An independent review of the hardening found 10 more gaps and false alarms; they are fixed (see "Review of the hardening" below). Self-test: 85 tests.
+Two red-team runs found ways to get a green gate without proof. Six reject examples (frozen by the owner) now hold. An independent review of the hardening found 10 more gaps and false alarms; they are fixed (see "Review of the hardening" below). Self-test then: 85 tests (102 now).
 
 | | Reject example | What the kit does now | Rule |
 |---|---|---|---|
@@ -139,7 +139,7 @@ What the command does:
 - When no test file changed, there is nothing to run: the rules are checked and the result says `run: null`. Run your full suite in its own pipeline step.
 - First install: the base branch has no kit yet, so the command ends with exit 2. A person puts the kit on the base branch before the check becomes required.
 - The pipeline step takes `ci-check.mjs` from the target branch. Started from the worktree (as the local version does), a changed `ci-check.mjs` hands over to the copy from the base, but a copy that was replaced fully cannot be stopped from inside. This is one more reason why only the server pipeline is binding.
-- The Azure DevOps variable names (`System.PullRequest.targetBranchName`, `System.PullRequest.TargetBranch`, `Build.Reason`, `Agent.TempDirectory`, `TF_BUILD`) come from the documentation. They were not checked against a real server.
+- The Azure DevOps variable names (`System.PullRequest.targetBranchName`, `System.PullRequest.TargetBranch`, `Build.Reason`, `Agent.TempDirectory`, `TF_BUILD`) come from the documentation. On 17.12 the step ran in 4 pull request builds on a local Azure DevOps Server and `System.PullRequest.targetBranchName` worked there. Azure DevOps Services (the cloud version) was not run.
 
 ## Recommended settings (VS Code, company policy permitting; not tested in the lab)
 - `chat.agent.maxRequests`: raise from 25 (for example 60) so the agent can finish the check loop.

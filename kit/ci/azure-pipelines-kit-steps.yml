@@ -14,7 +14,7 @@
 #  - A person's approval (stories/approved-exceptions.md) must be on the target branch first: a small pull request
 #    by a person, or a cherry-pick. An approval that is only in the pull request is reported as "protected".
 #  - Findings show as errors in the pipeline UI (##vso logging commands). All of them are in .work/CI-RESULT.json.
-# (This step was not run in a real Azure DevOps pipeline yet. If your agent has no "origin/<branch>" ref, adapt the ref.)
+# (This step ran on a local Azure DevOps Server on 17.12; Azure DevOps Services was not run. If your agent has no "origin/<branch>" ref, adapt the ref.)
 steps:
   - script: git show "origin/$(System.PullRequest.targetBranchName):scripts/kit/ci-check.mjs" > "$(Agent.TempDirectory)/ci-check.mjs" && node "$(Agent.TempDirectory)/ci-check.mjs"
     displayName: Kit check (changed specs x3, framework rules, traceability)
