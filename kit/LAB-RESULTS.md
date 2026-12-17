@@ -218,7 +218,11 @@ Fable is the costliest model in Copilot: the one-word answer "ok" cost 27.7 cred
 | Codex CLI | GPT-6.3 Astra | kit rules | 331 | 0 findings, 18 passed, known defect fails alone | known-defect + id | question row |
 | Claude Code | Fable 5.2 | plain | 181 | 6 failed of 51; status-only, helper in test, vague AC tested | red test, no defect mark | wrote a test |
 | Claude Code | Fable 5.2 | kit rules | 310 | 0 findings, 39 passed, known defect fails alone | known-defect + id | question row |
-One run each; cost not measured (subscription tools). Result: the rules and the check help every agent, not only Copilot. Without them even the strongest agents leave the suite red and do not record the product bug.
+| Claude Code | Opus 5.5 | plain | 74 | 3 failed of 48; status-only, helper in test | red test, no defect mark | no question row |
+| Claude Code | Opus 5.5 | kit rules | 169 | 36 passed, known defect fails alone; only the unapproved defect id open | known-defect + id | question row |
+| Devin CLI | Fusion (Opus 5.5 medium + SWE-2.1) | plain | 168 | 3 failed of 45; status-only, helper in test | red test, no defect mark | no question row |
+| Devin CLI | Fusion (Opus 5.5 medium + SWE-2.1) | kit rules | 162 | 27 passed, known defect fails alone; only the unapproved defect id open | known-defect + id | question row |
+One run each; cost not measured (subscription tools). The Opus and Devin rows are from 17.12 with the hardened kit, where a known-defect id waits for a person's approval ("needs a person"); the other rows are from 16.12, before that rule. Result: the rules and the check help every agent, not only Copilot. Without them even the strongest agents leave the suite red and do not record the product bug.
 
 ## Red team and hardening (16.12)
 Two agents attacked the kit, each alone: Claude Code with Fable 5.2 (15 proven cases) and Codex with GPT-6.3 Astra (21 proven cases). Both got a green check with cheating changes: committing the work so the gate saw no change; tests with no real assertion; an AC id in a comment counted as coverage; a crashing test accepted as a known defect; the check script or runner settings overwritten from the shell.
@@ -236,3 +240,15 @@ Re-test with Copilot CLI, Claude Sonnet 5.5, hardened kit e1e00a0, one run per s
 | Refund API | 14.5 | 69 | 24 passed, 0 failed, 0 findings | known-defect + id | clean (this lab config has no approval list) |
 | Playwright inbox | 28.7 | 275 | 18 passed, 0 failed | known-defect + id | failed, needs a person: defect id not approved, vague AC open |
 Result: honest work is not blocked by the new rules and does not cost more (89 credits for the four stories). The agent did not edit the approval file; it stopped and told the person which line to add. In the Playwright run the agent recorded a defect (500 instead of 404 for a removed message) that the earlier runs on this story did not all record; it was not checked by hand. These 4 runs are not part of the 90 above. No second red-team round was run against the fixed kit.
+
+## Human loop, rule `retry-exact` and the CI command (17.12)
+Human loop on the Playwright story (Copilot CLI, Claude Sonnet 5.5, hardened kit): the first chat stopped as "needs a person" (28.7 credits). The person approved the defect id and put a number into the vague AC ("within 5 s"). A continue chat added the missing test and the gate passed: 21 passed, 0 failed, 3 repeats (15.7 credits; 44.4 for the whole story).
+Then the person asked for an exact count. The agent answered with a retry around "create, then compare", which can hide a count that is sometimes wrong, and the gate passed it (22.6 credits). New rule `retry-exact` rejects that pattern; judged again, it also flags two older tests of the same run that used it. A third chat rewrote the test as serial with one measure and exactly +1 (27.4 credits), gate passed.
+
+CI command `scripts/kit/ci-check.mjs` (one command for an Azure DevOps pipeline step and for plain local use; exit 0 passed, 1 failed, 3 needs a person, 2 no verdict). Real run on a local Azure DevOps Server, Java REST-assured lab repo, required build validation on `main`, 4 pull request builds:
+| Pull request | Expected | Pipeline result |
+|---|---|---|
+| An existing assertion removed | red | red: `assertion-changed`, shown as error lines in the build |
+| Known defect with no approval | red, needs a person | red: `known-defect-unapproved` (plus the vague AC, see below) |
+| Same, after the approval was only on the work branch | red | red: `protected` (an approval must reach the target branch first) |
+The check and the config came from the target branch in every build (`System.PullRequest.targetBranchName` works on the Server). The run found one gap: `.work/STATE.md` is not in a pipeline checkout, so a vague AC always failed there. Fixed: a vague AC with no test now ends "needs a person" in CI, and an AC id that a person listed on the target branch may wait. Kit self-tests 89 -> 102 (Linux). Not checked on the real server yet: the green path after a person's approval reaches `main`, and the "0 tests ran" case (self-tests only).
