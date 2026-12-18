@@ -2717,7 +2717,7 @@ test("refactoring B: an old test that fails, an edited expected value or a remov
   p.w(RF_OLD_TEST, RF_OLD.slice(0, RF_OLD.indexOf("test(\"@")));
   r = p.verdict();
   assert.equal(r.status, "failed", r.out);
-  assert.deepEqual(r.rules, ["assertion-changed"], r.out);
+  assert.deepEqual(r.rules, ["ac-tag-removed", "assertion-changed"], r.out);
 });
 
 test("refactoring C: refactoring mode with no product change never ends green (no-refactor)", (t) => {

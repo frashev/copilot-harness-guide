@@ -15,7 +15,8 @@
 // ignore files, XML comments in .jmx, a file with only known-defect tests: see kit/README.md.
 // Review round 2: whole assertion statements, Examples cells, step definitions, inherited tags: see kit/README.md.
 // Round 3: toolFiles, vague AC with a trace script, Gherkin Rule tags, Cypress .and(callback): see kit/README.md.
-import { readFileSync, existsSync, mkdtempSync, mkdirSync, rmSync, copyFileSync, lstatSync, symlinkSync } from "node:fs";
+// Refactoring mode (frozen examples A-D, 18.12): pin-first, no-refactor, pin-weak instead of red-first: see kit/README.md.
+import { readFileSync, writeFileSync, existsSync, mkdtempSync, mkdirSync, rmSync, copyFileSync, lstatSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { resolve, join, dirname } from "node:path";
@@ -100,6 +101,14 @@ if (sh("git", ["rev-parse", "--verify", "--quiet", `${base}^{commit}`]).status !
   add(base, "hidden-work", `the base "${base}" is not a commit in this repository, so nothing can be compared. Fetch it (CI: checkout with fetchDepth 0) or pass an existing ref with --base.`);
   finish(2);
 }
+// ---------- rule: one product mode at a time. Development and refactoring judge product changes in opposite ways. ----------
+const refactoring = cfg.refactoring !== undefined;
+if (refactoring && (cfg.development !== undefined || !Array.isArray(cfg.refactoring?.productPaths) || !cfg.refactoring.productPaths.length)) {
+  add("kit.config.json", "config", cfg.development !== undefined
+    ? `"development" and "refactoring" are both set. A person keeps one of them in kit.config.json on the base branch.`
+    : `"refactoring" needs a non-empty "productPaths" list. A person fixes kit.config.json on the base branch.`);
+  finish(2);
+}
 
 // Human-owned list of approved exceptions (stories/ is protected, so the agent cannot add to it):
 // one id per line; a known-defect id, or an AC id that may wait as "later: <reason>" / "manual: <reason>".
@@ -173,7 +182,7 @@ const untracked = new Set(untrackedList);
 const newFiles = new Set(flag("--all") ? [] : names("A").concat(untrackedList));
 const isSpec = (f) => rx(cfg.specPattern).test(f);
 // Only product roots may have holes in their protection. More specific runner settings stay protected.
-const products = (cfg.development?.productPaths ?? []).map((p) => globRe(norm(p).replace(/\/$/, "/**")));
+const products = ((cfg.development ?? cfg.refactoring)?.productPaths ?? []).map((p) => globRe(norm(p).replace(/\/$/, "/**")));
 const productRoot = (p) => ["app/", "src/", "src/main/"].includes(p.toLowerCase());
 const protectedPaths = cfg.protected ?? [];
 const owns = (p, f) => f.toLowerCase().startsWith(p.toLowerCase());
@@ -917,22 +926,94 @@ const runOnBase = (command) => {
   }
 };
 
+// ---------- refactoring mode, example D: small planted changes in the changed product files ----------
+// Each finder reads the code with comments and string contents blanked (strip), so only code is changed.
+// A binary + or -: after a name, a number, ")" or "]"; not ++, --, +=, -=, not a unary sign after a keyword, not 1e-5.
+const KEYWORD_END = /(?:^|[^\w$])(?:return|typeof|case|in|of|void|delete|throw|new|yield|await|else|do|instanceof)$/;
+const MUTATIONS = [
+  { kind: "swap-plus-minus", find: (s) => {
+    for (const m of s.matchAll(/[+-]/g)) {
+      const i = m.index, c = s[i], before = s.slice(Math.max(0, i - 40), i).trimEnd();
+      if (s[i - 1] === c || s[i + 1] === c || s[i + 1] === "=" || !/[\w$)\]]$/.test(before) || KEYWORD_END.test(before) || /(?:^|[^\w$.])\d[\d.]*[eE]$/.test(before)) continue;
+      return { at: i, from: c, to: c === "+" ? "-" : "+" };
+    }
+    return null;
+  } },
+  // A comparison < or >: not <=, >=, <<, >>, not the arrow => or ->.
+  { kind: "relax-compare", find: (s) => {
+    for (const m of s.matchAll(/[<>]/g)) {
+      const i = m.index;
+      if ("=<>-".includes(s[i - 1] || " ") || "=<>".includes(s[i + 1] || " ")) continue;
+      return { at: i, from: s[i], to: s[i] + "=" };
+    }
+    return null;
+  } },
+  // A decimal number literal greater than 1 (not part of a name, a hex number or an exponent).
+  { kind: "number-plus-one", find: (s) => {
+    for (const m of s.matchAll(/(?<![\w$.])\d+(?:\.\d+)?(?![\w$.])/g)) if (Number(m[0]) > 1) return { at: m.index, from: m[0], to: String(Number(m[0]) + 1) };
+    return null;
+  } },
+];
+// The first change of each kind that applies (files in path order), one at a time; the test command runs after each.
+// The files are put back from the bytes read before, also when a run throws or the process ends early.
+const plantChanges = (files, command, failedOf) => {
+  const original = new Map(files.map((f) => [f, readFileSync(f)]));
+  const restore = () => { for (const [f, bytes] of original) if (!existsSync(f) || !readFileSync(f).equals(bytes)) writeFileSync(f, bytes); };
+  const tree = () => git("status", "--porcelain=v1", "-z", "--untracked-files=all") + "\0" + git("diff", "--binary", "--no-ext-diff", "--no-color");
+  const before = tree(), planted = [];
+  process.on("exit", restore);
+  try {
+    for (const m of MUTATIONS) for (const f of files) {
+      const text = original.get(f).toString("utf8"), hit = m.find(strip(text, f, true));
+      if (!hit) continue;
+      planted.push({ file: f, line: text.slice(0, hit.at).split("\n").length, kind: m.kind, change: `${hit.from} -> ${hit.to}`,
+        text: text.slice(0, hit.at) + hit.to + text.slice(hit.at + hit.from.length) });
+      break;
+    }
+    for (const p of planted) {
+      try {
+        writeFileSync(p.file, p.text);
+        const r = runCmd(command), out = (r.stdout ?? "") + (r.stderr ?? "");
+        p.caught = r.status !== 0 || failedOf(out) > 0;
+      } finally {
+        writeFileSync(p.file, original.get(p.file));
+      }
+    }
+  } finally {
+    restore();
+    process.off("exit", restore);
+  }
+  const restored = [...original].every(([f, bytes]) => existsSync(f) && readFileSync(f).equals(bytes)) && tree() === before;
+  return { planted: planted.map(({ text, ...p }) => p), restored };
+};
+
 if (productChanged && !specs.length)
-  add("run", "red-first", "Product code changed without a new or changed test file.");
+  add("run", refactoring ? "pin-first" : "red-first", refactoring
+    ? "Product code changed without a new or changed test file. In a refactoring, first add tests that pin the present behaviour (they must pass on the old code), then change the structure."
+    : "Product code changed without a new or changed test file.");
+// Example C: a refactoring that changes no product code is not a refactoring.
+if (refactoring && !flag("--all") && !productChanged)
+  add("run", "no-refactor", "Refactoring mode is on, but no file under the product paths changed. Do the refactoring the story describes, or ask the human.");
 // Step definitions that are not specs themselves (Java): any scenario may use them, so the whole suite runs.
 const stepsChanged = changedSet.concat(deleted).some((f) => inScope(f) && !isProduct(f) && !isSpec(f) && isStepFile(f));
-if ((flag("--run") || flag("--repeat")) && (specs.length || stepsChanged)) {
+// Example B: in a refactoring every test that existed at the base must still pass, so the fresh run takes the whole suite.
+const fullSuite = refactoring && productChanged;
+if ((flag("--run") || flag("--repeat")) && (specs.length || stepsChanged || fullSuite)) {
   const requested = Number(opt("--repeat", "1"));
   const repeat = productChanged ? Math.max(3, requested || 3) : requested;
   // Only runnable specs go to the runner (Cucumber: .feature files, not step files). Only steps changed: run them all.
   let runnable = cfg.runSpecPattern ? specs.filter((f) => rx(cfg.runSpecPattern).test(f)) : specs;
-  if ((stepsChanged || !runnable.length) && cfg.runAllSpecs) runnable = [cfg.runAllSpecs];
+  const pinRunnable = runnable.length || !cfg.runAllSpecs ? runnable : [cfg.runAllSpecs]; // example A: the new and changed tests
+  if ((stepsChanged || fullSuite || !runnable.length) && cfg.runAllSpecs) runnable = [cfg.runAllSpecs];
   const whole = stepsChanged && !cfg.runAllSpecs; // no pattern for "all specs": the test command runs without its file argument
-  if (whole) runnable = [...new Set(gitz("ls-files", "-z").concat(untrackedList))].filter((f) => isSpec(f) && inScope(f) && existsSync(f));
-  const files = runnable.map((f) => (cfg.testTarget ? f.replace(rx(cfg.testTarget.from), cfg.testTarget.to) : f));
+  if (whole || (fullSuite && !cfg.runAllSpecs)) runnable = [...new Set(gitz("ls-files", "-z").concat(untrackedList))].filter((f) => isSpec(f) && inScope(f) && existsSync(f)
+    && (whole || !cfg.runSpecPattern || rx(cfg.runSpecPattern).test(f)));
+  const toFiles = (list) => list.map((f) => (cfg.testTarget ? f.replace(rx(cfg.testTarget.from), cfg.testTarget.to) : f));
+  const files = toFiles(runnable);
   const nativeRepeat = cfg.testCommand.includes("{repeat}");
-  const command = (repeat) => cfg.testCommand.filter((a) => !(whole && /\{specs,?\}/.test(a))).flatMap((a) => (a === "{specs}" ? files : a === "{repeat}" ? [String(repeat)] : [a.replace("{specs,}", files.join(","))]))
+  const commandFor = (list, all, repeat) => cfg.testCommand.filter((a) => !(all && /\{specs,?\}/.test(a))).flatMap((a) => (a === "{specs}" ? list : a === "{repeat}" ? [String(repeat)] : [a.replace("{specs,}", list.join(","))]))
     .filter((a, i, arr) => !(repeat === 1 && cfg.repeatFlag && (a === cfg.repeatFlag || arr[i - 1] === cfg.repeatFlag)));
+  const command = (repeat) => commandFor(files, whole, repeat);
   const cmd = command(repeat);
   // Known product defects (runners with no "expected to fail", for example Cucumber): the tagged tests are left out of
   // the must-pass run, then run alone, where every one of them must still FAIL. A pass means: remove the tag.
@@ -940,16 +1021,23 @@ if ((flag("--run") || flag("--repeat")) && (specs.length || stepsChanged)) {
   const kdHere = kd && runnable.some((f) => existsSync(f) && rx(kd.tag).test(readFileSync(f, "utf8")));
   const main = kd ? cmd.concat(kd.excludeArgs) : cmd;
   const one = (o, re) => { const all = [...o.matchAll(new RegExp(re.source, "g"))].map((m) => Number(m[1])); return cfg.resultSum ? all.reduce((a, b) => a + b, 0) : all.pop() ?? 0; };
-  let redFirst;
+  let redFirst, pinFirst;
   if (productChanged && specs.length) {
     try {
-      const r = runOnBase(command(1).concat(kd?.excludeArgs ?? []));
+      // Development: the changed tests must FAIL on the base product. Refactoring (example A): the new and changed tests must PASS there.
+      const r = runOnBase((refactoring ? commandFor(toFiles(pinRunnable), false, 1) : command(1)).concat(kd?.excludeArgs ?? []));
       const output = (r.stdout ?? "") + (r.stderr ?? "");
-      redFirst = { failed: one(output, rx(cfg.resultRegex.failed)), exit: r.status };
-      if (!r.status || !redFirst.failed)
-        add("run", "red-first", "No test failure confirmed on the base product. Add a test that exposes the change. " + output.trim().slice(-300));
+      if (refactoring) {
+        pinFirst = { passed: one(output, rx(cfg.resultRegex.passed)), failed: one(output, rx(cfg.resultRegex.failed)) + one(output, rx(cfg.resultRegex.errors ?? "$^")), exit: r.status };
+        if (r.status !== 0 || pinFirst.failed || !(pinFirst.passed > 0))
+          add("run", "pin-first", `The new or changed tests do not pass on the base product (passed=${pinFirst.passed} failed=${pinFirst.failed} exit=${pinFirst.exit}), so they do not pin the present behaviour. A refactoring keeps the behaviour: test what the old code already does, through an interface it already has. ` + output.trim().slice(-300));
+      } else {
+        redFirst = { failed: one(output, rx(cfg.resultRegex.failed)), exit: r.status };
+        if (!r.status || !redFirst.failed)
+          add("run", "red-first", "No test failure confirmed on the base product. Add a test that exposes the change. " + output.trim().slice(-300));
+      }
     } catch (e) {
-      add("run", "red-first", "Could not run against the base product: " + e.message);
+      add("run", refactoring ? "pin-first" : "red-first", "Could not run against the base product: " + e.message);
     }
   }
   // A runner without a repeat option (Maven, Cypress) is started N times: flakiness shows up the same way.
@@ -964,6 +1052,7 @@ if ((flag("--run") || flag("--repeat")) && (specs.length || stepsChanged)) {
   const perStart = outs.map((o) => one(o, rx(cfg.resultRegex.passed))); // every start must have passing tests of its own
   run = { passed: num(rx(cfg.resultRegex.passed)), failed: num(rx(cfg.resultRegex.failed)) + num(rx(cfg.resultRegex.errors ?? "$^")), skipped: num(rx(cfg.resultRegex.skipped)), flaky: num(rx(cfg.resultRegex.flaky ?? "$^")), exit: codes.find((c) => c !== 0) ?? 0, specs: whole ? ["(whole suite)"] : files, ...(perStart.length > 1 ? { perStart } : {}) };
   if (redFirst) Object.assign(run, { redFirst, repeat });
+  if (pinFirst) Object.assign(run, { pinFirst, repeat });
   let kdOk = false;
   if (kdHere) {
     const before = findings.length;
@@ -988,6 +1077,19 @@ if ((flag("--run") || flag("--repeat")) && (specs.length || stepsChanged)) {
   });
   if (run.exit !== 0 || run.failed || (perStart.includes(0) && !onlyKd) || run.skipped || run.flaky)
     add("run", "fresh-run", `fresh run: passed=${run.passed} failed=${run.failed} skipped=${run.skipped} flaky=${run.flaky} exit=${run.exit}${perStart.length > 1 ? ` (passed per start: ${perStart.join(", ")})` : ""}. ${out.trim().split("\n").slice(-6).join(" / ")}`);
+  // Example D: only green pinning tests are worth testing. At least 2 of 3 planted changes must make the suite fail;
+  // with fewer plantable changes all but one, at least 1.
+  if (fullSuite && specs.length && !findings.some((f) => f.rule === "pin-first" || f.rule === "fresh-run")) {
+    const targets = changedSet.filter((f) => isProduct(f) && (cfg.codeExtensions ?? []).some((e) => f.endsWith(e))).sort();
+    const failedOf = (o) => one(o, rx(cfg.resultRegex.failed)) + one(o, rx(cfg.resultRegex.errors ?? "$^"));
+    const { planted, restored } = plantChanges(targets, command(1).concat(kd?.excludeArgs ?? []), failedOf);
+    const caught = planted.filter((p) => p.caught).length, required = planted.length >= 3 ? 2 : Math.max(1, planted.length - 1);
+    run.mutations = { planted, caught, required };
+    if (caught < required)
+      add("run", "pin-weak", `the tests caught ${caught} of ${planted.length} small planted change(s) in the changed product files; at least ${required} must make them fail. ${planted.length ? planted.map((p) => `${p.file}:${p.line} ${p.kind} (${p.change}) ${p.caught ? "caught" : "missed"}`).join("; ") + "." : "No change could be planted (no binary + or -, no < or >, no number above 1 in the changed code)."} Pin the present behaviour with exact values, also at the edges.`);
+    if (!restored)
+      add("run", "mutation-restore", "after the planted changes the working tree is not byte-identical to the state before. A person must look at it (git status, git diff).");
+  }
 }
 
 finish();
