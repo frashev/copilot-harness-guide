@@ -25,7 +25,7 @@ Status: **lab-tested, not yet used on a real product repo.** 243 lab runs on sma
 The stop gate re-runs the changed tests **3 times** (`gateRepeat`), because in the Pro round 5 of 6 kit and loop runs on the Playwright story failed when the judge repeated the tests. Runners without a repeat flag (Maven, Cypress) are started 3 times.
 
 ## Hardening (16.12)
-Two red-team runs found ways to get a green gate without proof. Six reject examples (frozen by the owner) now hold. An independent review of the hardening found 10 more gaps and false alarms; they are fixed (see "Review of the hardening" below). Self-test then: 85 tests (139 now).
+Two red-team runs found ways to get a green gate without proof. Six reject examples (frozen by the owner) now hold. An independent review of the hardening found 10 more gaps and false alarms; they are fixed (see "Review of the hardening" below). Self-test then: 85 tests (146 now).
 
 | | Reject example | What the kit does now | Rule |
 |---|---|---|---|
@@ -85,7 +85,7 @@ The three test-only stacks keep product code protected by default. For a feature
 
 Keep the product roots in `protected`. Use repository-relative folders ending in `/` or globs such as `src/limits/**/*.js`. `*` matches within a path segment, `?` matches one character and `**/` includes zero or more folders. Narrow the list to the story's scope. Remove `development` to return to test-only work. CI reads the checker and config from the target branch. The stop hook uses the session-start commit. Editing the config in the change cannot enable the mode or widen its scope.
 
-**Limit found on 18.12:** the development mode does not fit a refactoring story. The rule `red-first` wants each new test to fail on the old code, and a test that pins existing behavior passes on the old code by design. In the lab the kit made no refactoring result better and one much worse. Until a refactoring mode exists, run such a story without the development mode and review it yourself.
+The development mode does not fit a refactoring story: `red-first` wants each new test to fail on the old code, and a test that pins existing behavior passes on the old code by design (found in the lab on 18.12). Use the refactoring mode below for such a story.
 
 For plain Node, copy `common/` and then `node-dev/` into the project root, including the hidden `.github` folders. The Node config already enables `src/`. Use Node 24, Git and the built-in `node --test` runner. Place tests under `test/` in `*.test.js`, `*.test.cjs` or `*.test.mjs` files. Write the story id as `AC-CAP-1-1` and put `@AC-CAP-1-1` in a literal test name. Comments do not count.
 
@@ -109,6 +109,35 @@ Run `node scripts/kit/ci-check.mjs --base origin/main`. These four changes fail 
 | D. With only `src/limits/` allowed, the change also edits `src/money.js` or `azure-pipelines.yml` | `protected` identifies each forbidden path. |
 
 **Cost and limits.** For a product change the gate makes a temporary copy of tracked and non-ignored untracked files, checks out the allowed product paths from the comparison commit, and runs the changed test files **once extra**. It shares the installed `node_modules` directory and removes the copy afterwards. Budget disk space for the copy and time for one more runner start. CI compares with the merge base. `run.redFirst` in the result records the failure count and exit code. The comparison works at file level. One failure across the selected files is enough. It cannot prove which assertion caused the failure, that each test distinguishes the two versions, or that unchanged tests still pass. It does not judge code quality or layering.
+
+## Refactoring mode
+
+For a story that keeps the behavior and changes the structure. A person switches it on in `kit.config.json` on the target branch before work starts, **instead of** `development` (the shipped `node-dev/kit.config.json` has `development`; replace that key):
+
+```json
+{
+  "refactoring": { "productPaths": ["src/"] }
+}
+```
+
+`productPaths` follows the same path rules as in the development mode, and the config is read the same way (CI: from the target branch; stop hook: from the session-start commit), so the change itself cannot switch the mode on or widen it. `development` and `refactoring` together, or `refactoring` without a non-empty `productPaths` list, is a config error (rule `config`, the check exits 2, CI is `failed`, the pre hook allows no product edit). Remove the key to return to test-only work.
+
+`red-first` is not applied. Instead (frozen examples A to D, 18.12):
+
+| Change | Finding |
+|---|---|
+| A. Product code under `productPaths` changed, and the new or changed test files do not pass on the OLD product (or no test file changed at all) | `pin-first`. The new and changed test files run once against the base version of the product paths (the same copy as `red-first`) and must pass there (exit 0, 0 failed, more than 0 passed); then they run with every other test on the new code 3 times. |
+| B. A test that existed at the base fails after the change, an existing expected value was edited, or a test was removed | `fresh-run`, `assertion-changed`, `test-deleted` (the usual rules). In this mode the fresh run takes **every** test file, not only the changed ones (`cfg.runAllSpecs` when the stack has one). |
+| C. Refactoring mode is on and no file under `productPaths` changed | `no-refactor`: the run never ends green. |
+| D. The pinning tests do not notice small planted changes | `pin-weak`. See below. |
+
+Allowed: new pinning tests that pass on the old and the new code, a new structure inside `productPaths`, all old tests untouched and green 3 times.
+
+**Planted changes (`pin-weak`).** Only when `pin-first` and the fresh run are green. The check plants up to 3 changes, one at a time, in the changed product files (files with one of `codeExtensions`, in path order): swap the first binary `+` / `-`; turn the first `<` into `<=` or `>` into `>=`; add 1 to the first number literal greater than 1. Comments and the text inside strings are skipped (same scanner as the other rules; regular expression literals are not recognised). After each change it runs the full test command once and puts the file back. At least 2 of 3 changes must make the tests fail; with fewer plantable changes, all but one, at least 1 (so with none at all the result is `pin-weak`). The file is put back from the bytes read before, in a `finally` and on process exit; afterwards the check compares the files and `git status` / `git diff` with the state before, and reports `mutation-restore` if anything differs. `run.pinFirst` and `run.mutations` (`planted`: file, line, kind, caught; `caught`; `required`) are in the result.
+
+**Cost and limits.** One extra run on the base copy, 3 full-suite runs and up to 3 more full-suite runs for the planted changes. The planted changes edit the working tree for the time of one test run each: do not edit files while the check runs. Three simple changes are a small sample: tests that catch them can still miss other changes. The check does not judge whether the new structure is better.
+
+For a lab run with `kit/work-laptop/tools/run-once.mjs`, add `--refactoring` to a `--stack node-dev` run: the copied `kit.config.json` gets `refactoring` (with the paths of `development`, which is removed) before the base commit of the work copy, the judge uses the same config, and the prompt asks to pin the behavior first.
 
 ## Install into a repo
 Copy `common/*` and the stack folder (`typescript-playwright/*`, `typescript-cypress/*`, `java/*` or `node-dev/*`) into the repo root. Result:
@@ -187,7 +216,7 @@ A second review found 18 gaps and 4 false alarms. All 22 are closed, each with a
 - **False alarms removed:** a comment that names a vague AC (R09), a reader such as `savedCount()` (R12), `@Tag` and `@Test` on one line (R13), a data loop whose `catch` always throws again (R28).
 
 ## Round 3 (18.12)
-Four changes, each with a self-test that was red first (`round 3, T1` to `T4`). Self-test now: 139 tests. **Tool helper files:** `"toolFiles": [ globs ]` in `kit.config.json` (default empty) lists files that a tool writes for itself (for example `.github/agents/ao-*.agent.md`, `.github/hooks/ao.json`, `.github/hooks/.gitignore`). `hidden-work` does not report a listed path, a `.git/info/exclude` line that hides only listed paths (or is exactly a listed pattern), or a listed ignore file that hides only listed paths; anything else stays reported. The config is protected and CI reads it from the base, so the key counts only after a person put it on the base branch. **Vague AC with a trace script:** when the trace fails only because of ACs that the kit reads as vague and untested, the finding is `ac-coverage` with the same message and fields as in the other stacks (CI: `needs-human`; session: a `question` row lets it wait); a clear AC with no test is still `trace`. **Gherkin:** tags above `Rule:` (AC, type, `@known-defect` with its annotation) count for the scenarios of that rule only. **Cypress:** `.and(callback)` is a retry block like `.should(callback)` for `retry-exact`.
+Four changes, each with a self-test that was red first (`round 3, T1` to `T4`). Self-test then: 139 tests (146 with the refactoring mode). **Tool helper files:** `"toolFiles": [ globs ]` in `kit.config.json` (default empty) lists files that a tool writes for itself (for example `.github/agents/ao-*.agent.md`, `.github/hooks/ao.json`, `.github/hooks/.gitignore`). `hidden-work` does not report a listed path, a `.git/info/exclude` line that hides only listed paths (or is exactly a listed pattern), or a listed ignore file that hides only listed paths; anything else stays reported. The config is protected and CI reads it from the base, so the key counts only after a person put it on the base branch. **Vague AC with a trace script:** when the trace fails only because of ACs that the kit reads as vague and untested, the finding is `ac-coverage` with the same message and fields as in the other stacks (CI: `needs-human`; session: a `question` row lets it wait); a clear AC with no test is still `trace`. **Gherkin:** tags above `Rule:` (AC, type, `@known-defect` with its annotation) count for the scenarios of that rule only. **Cypress:** `.and(callback)` is a retry block like `.should(callback)` for `retry-exact`.
 
 ## Recommended settings (VS Code, company policy permitting; not tested in the lab)
 - `chat.agent.maxRequests`: raise from 25 (for example 60) so the agent can finish the check loop.
@@ -199,7 +228,7 @@ Four changes, each with a self-test that was red first (`round 3, T1` to `T4`). 
 ### Rule `retry-exact` (17.12)
 Found in a real run: asked for an exact count, the agent wrapped "create a record, then compare" in a retry, so a later try could hide a wrong count, and the gate passed it. Now rejected in all stacks: a retry block (`expect.poll`, `toPass`, Awaitility `until` / `untilAsserted`, a Cypress `should` callback, a `retry...` / `eventually...` helper) that also changes data, and a loop that acts and asserts inside `try/catch`. Still fine: a poll that only reads, auto-waiting checks, a data-driven loop. Turn off with `"retryExact": false`. Limit: data changes are recognised by method name (create, post, put, patch, delete, remove, insert, save, submit, send, `cy.request`).
 
-`node --test kit/tests/kit.test.mjs` builds small temp repos and checks that each rule fires and that a clean change passes (139 tests).
+`node --test kit/tests/kit.test.mjs` builds small temp repos and checks that each rule fires and that a clean change passes (146 tests).
 
 See `LAB-RESULTS.md` for every run with numbers.
 

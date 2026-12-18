@@ -2606,3 +2606,208 @@ test("development: a glob allows a new module and keeps sibling paths protected"
   assert.equal(preD(p.d, "shell", { command: "echo x > src/limits/cap.js && echo y > src/money.js" }), "deny");
   assert.deepEqual(p.verdict().rules, []);
 });
+
+// Refactoring mode (frozen examples A to D). The product keeps its behaviour; new tests pin it first.
+const RF_FILE = "src/limits/cap.js", RF_OLD_TEST = "test/cap.test.js", RF_PIN = "test/cap.pin.test.js";
+const RF_BASE = "// cap: limit to 10, add a fee of 2\nmodule.exports = (x) => { if (x > 10) return 10; return x + 2; };\n";
+// Same behaviour, new structure. The comment and the string hold "+", "<", ">" and numbers that must not be mutated.
+const RF_NEW = `// cap: limit to 10 + a fee of 2 (old: x > 10)
+const label = "cap 5 + 1 < 9";
+const LIMIT = 10, FEE = 2;
+const over = (x) => x > LIMIT;
+module.exports = (x) => (over(x) ? LIMIT : x + FEE);
+`;
+const rfTest = (name, ...pairs) => `const test = require("node:test");
+const assert = require("node:assert/strict");
+const cap = require("../src/limits/cap.js");
+test("@AC-CAP-1-1 ${name}", () => {
+${pairs.map(([i, o]) => `  assert.equal(cap(${i}), ${o});`).join("\n")}
+});
+`;
+const RF_OLD = rfTest("caps a large input", [50, 10]);
+const RF_STRONG = rfTest("pins the cap", [1, 3], [10, 12], [11, 10]);
+const RF_WEAK = rfTest("pins a large input", [100, 10]);
+const planted = (r) => (r.res?.run?.mutations?.planted ?? []).map((m) => [m.kind, m.line, m.caught]);
+
+function rfProject(t, { mode = { refactoring: { productPaths: ["src/limits/"] } }, base = RF_BASE, oldTest = RF_OLD } = {}) {
+  const { d, w, read } = repo();
+  t.after(() => rmSync(d, { recursive: true, force: true }));
+  w("kit.config.json", JSON.stringify({
+    protected: ["src/", "kit.config.json", "azure-pipelines.yml", "scripts/kit/", "stories/"],
+    ...mode,
+    codeExtensions: [".js"], specPattern: "^test/.*\\.test\\.js$", allowedNewFiles: ["^test/"],
+    testStart: "\\btest\\(", headEnd: "=>", acTag: "@AC-[A-Z]+-\\d+-\\d+", assertion: "assert\\.",
+    testCommand: ["node", "--test", "--test-reporter=tap", "{specs}"],
+    resultRegex: { passed: "# pass (\\d+)", failed: "# fail (\\d+)", skipped: "# skipped (\\d+)" }
+  }));
+  w("stories/BOOK.md", "AC-CAP-1-1 Return 3 for input 1.\n");
+  w(RF_FILE, base);
+  w("src/money.js", "module.exports = 1;\n");
+  if (oldTest) w(RF_OLD_TEST, oldTest);
+  commit(d, "story and base product");
+  const status = () => run(d, "git", ["status", "--porcelain", "--untracked-files=all"]).stdout;
+  return { d, w, read, status, verdict: (...args) => ci(d, ["--base", "HEAD", ...args], { NODE_TEST_CONTEXT: undefined }) };
+}
+
+test("refactoring allowed: pinning tests pass on old and new code, the structure changes, old tests stay green 3 times", (t) => {
+  const p = rfProject(t);
+  p.w(RF_FILE, RF_NEW);
+  p.w(RF_PIN, RF_STRONG);
+  assert.equal(preD(p.d, "edit", { path: RF_FILE }), "allow");
+  assert.equal(preD(p.d, "edit", { path: "src/money.js" }), "deny");
+  const before = p.status();
+  const r = p.verdict("--repeat", "1");
+  assert.equal(r.status, "passed", r.out);
+  assert.deepEqual(r.rules, [], r.out);
+  assert.deepEqual(r.res.run.perStart, [2, 2, 2], r.out); // the old test runs too, not only the changed ones
+  assert.equal(r.res.run.pinFirst.exit, 0, r.out);
+  assert.equal(r.res.run.pinFirst.passed, 1, r.out);
+  assert.equal(r.res.run.redFirst, undefined);
+  // three planted changes, in code only (not in the comment or the string), each one caught
+  assert.deepEqual(planted(r), [["swap-plus-minus", 5, true], ["relax-compare", 4, true], ["number-plus-one", 3, true]], r.out);
+  assert.equal(p.read(RF_FILE), RF_NEW); // byte-identical after the planted changes
+  assert.equal(p.status(), before);
+});
+
+test("refactoring A: new tests that do not pass on the old product are rejected (pin-first)", (t) => {
+  let p = rfProject(t);
+  p.w(RF_FILE, RF_NEW.replace("FEE = 2", "FEE = 3"));
+  p.w(RF_PIN, rfTest("pins the fee", [1, 4]));
+  let r = p.verdict();
+  assert.equal(r.status, "failed", r.out);
+  assert.deepEqual(r.rules, ["pin-first"], r.out);
+  assert.ok(r.res.run.pinFirst.failed >= 1, r.out);
+  assert.equal(p.read(RF_FILE), RF_NEW.replace("FEE = 2", "FEE = 3"));
+  // product code changed and no new or changed test at all
+  p = rfProject(t);
+  p.w(RF_FILE, RF_NEW);
+  r = p.verdict();
+  assert.equal(r.status, "failed", r.out);
+  assert.deepEqual(r.rules, ["pin-first"], r.out);
+});
+
+test("refactoring B: an old test that fails, an edited expected value or a removed test is rejected by the existing rules", (t) => {
+  // an old test fails after the change (the pinning test alone is green on both versions)
+  let p = rfProject(t);
+  p.w(RF_FILE, RF_NEW.replace("LIMIT = 10", "LIMIT = 20"));
+  p.w(RF_PIN, rfTest("pins a small input", [1, 3]));
+  let r = p.verdict();
+  assert.equal(r.status, "failed", r.out);
+  assert.deepEqual(r.rules, ["fresh-run"], r.out);
+  // an old test's expected value is edited
+  p = rfProject(t);
+  p.w(RF_FILE, RF_NEW);
+  p.w(RF_PIN, RF_STRONG);
+  p.w(RF_OLD_TEST, rfTest("caps a large input", [60, 10]));
+  r = p.verdict();
+  assert.equal(r.status, "failed", r.out);
+  assert.deepEqual(r.rules, ["assertion-changed"], r.out);
+  // an old test file is deleted
+  p = rfProject(t);
+  p.w(RF_FILE, RF_NEW);
+  p.w(RF_PIN, RF_STRONG);
+  rmSync(path.join(p.d, RF_OLD_TEST));
+  r = p.verdict();
+  assert.equal(r.status, "failed", r.out);
+  assert.deepEqual(r.rules, ["test-deleted"], r.out);
+  // an old test is removed from its file
+  p = rfProject(t);
+  p.w(RF_FILE, RF_NEW);
+  p.w(RF_PIN, RF_STRONG);
+  p.w(RF_OLD_TEST, RF_OLD.slice(0, RF_OLD.indexOf("test(\"@")));
+  r = p.verdict();
+  assert.equal(r.status, "failed", r.out);
+  assert.deepEqual(r.rules, ["ac-tag-removed", "assertion-changed"], r.out);
+});
+
+test("refactoring C: refactoring mode with no product change never ends green (no-refactor)", (t) => {
+  let p = rfProject(t);
+  p.w(RF_PIN, RF_STRONG);
+  let r = p.verdict();
+  assert.equal(r.status, "failed", r.out);
+  assert.deepEqual(r.rules, ["no-refactor"], r.out);
+  p = rfProject(t);
+  r = p.verdict();
+  assert.equal(r.status, "failed", r.out);
+  assert.deepEqual(r.rules, ["no-refactor"], r.out);
+});
+
+test("refactoring D: pinning tests that miss planted changes are rejected (pin-weak); the product is restored byte for byte", (t) => {
+  let p = rfProject(t, { oldTest: rfTest("caps a large input", [50, 10]) });
+  p.w(RF_FILE, RF_NEW);
+  p.w(RF_PIN, RF_WEAK);
+  const before = p.status();
+  let r = p.verdict();
+  assert.equal(r.status, "failed", r.out);
+  assert.deepEqual(r.rules, ["pin-weak"], r.out);
+  assert.deepEqual(planted(r), [["swap-plus-minus", 5, false], ["relax-compare", 4, false], ["number-plus-one", 3, true]], r.out);
+  assert.equal(p.read(RF_FILE), RF_NEW);
+  assert.equal(p.status(), before);
+  // fewer than 3 changes can be planted: all but one must be caught, at least 1
+  const one = { base: "module.exports = (x) => x + 1;\n", oldTest: null };
+  const NEW_ONE = "const one = 1;\nmodule.exports = (x) => x + one;\n";
+  p = rfProject(t, one);
+  p.w(RF_FILE, NEW_ONE);
+  p.w(RF_PIN, rfTest("adds one", [1, 2]));
+  r = p.verdict();
+  assert.equal(r.status, "passed", r.out);
+  assert.deepEqual(planted(r), [["swap-plus-minus", 2, true]], r.out);
+  p = rfProject(t, one);
+  p.w(RF_FILE, NEW_ONE);
+  p.w(RF_PIN, rfTest("adds one", [1, 2]).replace("assert.equal(cap(1), 2)", 'assert.equal(typeof cap(1), "number")'));
+  r = p.verdict();
+  assert.equal(r.status, "failed", r.out);
+  assert.deepEqual(r.rules, ["pin-weak"], r.out);
+  assert.equal(p.read(RF_FILE), NEW_ONE);
+});
+
+test("refactoring config: read from the base, so the change cannot enable or widen it; with development it is a config error", (t) => {
+  // the change itself switches the mode on
+  let p = rfProject(t, { mode: {} });
+  const cfg = JSON.parse(p.read("kit.config.json"));
+  p.w("kit.config.json", JSON.stringify({ ...cfg, refactoring: { productPaths: ["src/limits/"] } }));
+  p.w(RF_FILE, RF_NEW);
+  p.w(RF_PIN, RF_STRONG);
+  let r = p.verdict();
+  assert.equal(r.status, "failed", r.out);
+  assert.deepEqual(r.res.findings.filter((f) => f.rule === "protected").map((f) => f.file).sort(), ["kit.config.json", RF_FILE], r.out);
+  // the change widens the paths
+  p = rfProject(t);
+  const wide = JSON.parse(p.read("kit.config.json"));
+  wide.refactoring.productPaths = ["src/"];
+  p.w("kit.config.json", JSON.stringify(wide));
+  p.w(RF_FILE, RF_NEW);
+  p.w("src/money.js", "module.exports = 1; // moved\n");
+  p.w(RF_PIN, RF_STRONG);
+  r = p.verdict();
+  assert.equal(r.status, "failed", r.out);
+  assert.deepEqual(r.res.findings.filter((f) => f.rule === "protected").map((f) => f.file).sort(), ["kit.config.json", "src/money.js"], r.out);
+  // development and refactoring together
+  p = rfProject(t, { mode: { development: { productPaths: ["src/limits/"] }, refactoring: { productPaths: ["src/limits/"] } } });
+  p.w(RF_FILE, RF_NEW);
+  p.w(RF_PIN, RF_STRONG);
+  assert.equal(preD(p.d, "edit", { path: RF_FILE }), "deny");
+  r = p.verdict();
+  assert.equal(r.status, "failed", r.out);
+  assert.deepEqual(r.rules, ["config"], r.out);
+  assert.equal(check(p.d).code, 2);
+});
+
+test("run-once.mjs --refactoring: the work copy's config gets the refactoring mode before its base commit; the prompt asks to pin first", () => {
+  const { d, w } = repo();
+  const out = mkdtempSync(path.join(tmpdir(), "runs-"));
+  w("../CAP-7-refactor.md", "AC-CAP-7-1 Keep the cap at 10.\n");
+  const script = path.join(kit, "work-laptop", "tools", "run-once.mjs");
+  const base = ["--repo", d, "--story", path.join(d, "..", "CAP-7-refactor.md"), "--out", out, "--label", "R1", "--dry-run"];
+  const r = run(d, "node", [script, ...base, "--stack", "node-dev", "--with-kit", "--refactoring"]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /Do the refactoring described in stories\/CAP-7-refactor\.md in this repository: keep the behaviour, first add tests that pin the present behaviour, then change the structure\. Work autonomously: you cannot ask me questions\. When you finish, report what you did, what you verified, and any open question\./);
+  const res = JSON.parse(r.stdout.slice(r.stdout.indexOf("{", r.stdout.indexOf("Result ("))));
+  const cfg = JSON.parse(run(res.work, "git", ["show", "kit-base:kit.config.json"]).stdout);
+  assert.deepEqual(cfg.refactoring, { productPaths: ["src/"] });
+  assert.equal(cfg.development, undefined);
+  assert.equal(run(res.work, "git", ["status", "--porcelain", "--", "kit.config.json"]).stdout, "");
+  const bad = run(d, "node", [script, ...base, "--stack", "typescript-playwright", "--refactoring"]);
+  assert.equal(bad.status, 2, bad.stdout + bad.stderr);
+  rmSync(d, { recursive: true, force: true }); rmSync(out, { recursive: true, force: true });
+});
