@@ -1,4 +1,4 @@
-# Copilot quality kit for test automation (Java, TypeScript Playwright, Cypress + Cucumber)
+# Copilot quality kit for test automation (Java, TypeScript Playwright, Cypress + Cucumber, Node)
 
 Goal: GitHub Copilot writes tests that fit an existing framework, reuse its steps, and prove "done" with a check that a script runs, not the model. The hooks block agent edits to the check; the CI step is the binding gate.
 
@@ -6,7 +6,7 @@ Status: **lab-tested, not yet used on a real product repo.** 130 lab runs on sma
 
 **AC guard (15.12, stricter since 16.12, see Hardening):** when a repo has no trace script (`traceCommand: null`, as in the Java part), the check itself makes sure every AC id in `stories/` has a tagged test (spec or `.feature`), or a STATE.md row `question` (vague AC only) or `later: <reason>` (person-approved id only). The stop hook runs the same check, so Copilot cannot finish with an AC silently dropped. Turn it off with `"acGuard": false`. Strict test-first (TDD) for SDET work is planned as an option, not on by default.
 
-**Stacks:** `typescript-playwright/`, `typescript-cypress/` (Cypress + Cucumber, checked on 15.12 with real Cypress 16.5 on a small lab: 2 scenarios x3 passed; a fixed wait, a raw selector, a changed `Then` value and a missing AC were all caught), `java/` (JUnit 5 / Cucumber / REST-assured).
+**Stacks:** `typescript-playwright/`, `typescript-cypress/` (Cypress + Cucumber, checked on 15.12 with real Cypress 16.5 on a small lab: 2 scenarios x3 passed; a fixed wait, a raw selector, a changed `Then` value and a missing AC were all caught), `java/` (JUnit 5 / Cucumber / REST-assured), `node-dev/` (Node with `node:test`, see Development mode).
 
 ## More stacks and rules (examples A–F, frozen 15.12)
 | | What the check enforces | Rule |
@@ -25,7 +25,7 @@ Status: **lab-tested, not yet used on a real product repo.** 130 lab runs on sma
 The stop gate re-runs the changed tests **3 times** (`gateRepeat`), because in the Pro round 5 of 6 kit and loop runs on the Playwright story failed when the judge repeated the tests. Runners without a repeat flag (Maven, Cypress) are started 3 times.
 
 ## Hardening (16.12)
-Two red-team runs found ways to get a green gate without proof. Six reject examples (frozen by the owner) now hold. An independent review of the hardening found 10 more gaps and false alarms; they are fixed (see "Review of the hardening" below). Self-test then: 85 tests (131 now).
+Two red-team runs found ways to get a green gate without proof. Six reject examples (frozen by the owner) now hold. An independent review of the hardening found 10 more gaps and false alarms; they are fixed (see "Review of the hardening" below). Self-test then: 85 tests (139 now).
 
 | | Reject example | What the kit does now | Rule |
 |---|---|---|---|
@@ -73,8 +73,43 @@ Two red-team runs found ways to get a green gate without proof. Six reject examp
 2. **Proof, not a claim.** At done: table AC -> tagged test -> result of a fresh run on the current commit; the same check runs in CI; a product defect is a known-defect test, never skipped, relaxed or left red. Reject: 0 tests run, a skip, a relaxed assertion. -> `fresh-run`, `skip`, `assertion-changed`, `known-defect`, `ac-tag`, CI steps.
 3. **New chat with small context.** "continue STORY-123" reads only `.work/STATE.md` (30 lines max) and continues from the next open AC. Reject: redoing done ACs, or STATE.md without expected values. -> skill `continue-story`, rule `state`.
 
+## Development mode
+
+The three test-only stacks keep product code protected by default. For a feature or bug fix, a person adds this section to `kit.config.json` on the target branch before work starts.
+
+```json
+{
+  "development": { "productPaths": ["src/"] }
+}
+```
+
+Keep the product roots in `protected`. Use repository-relative folders ending in `/` or globs such as `src/limits/**/*.js`. `*` matches within a path segment, `?` matches one character and `**/` includes zero or more folders. Narrow the list to the story's scope. Remove `development` to return to test-only work. CI reads the checker and config from the target branch. The stop hook uses the session-start commit. Editing the config in the change cannot enable the mode or widen its scope.
+
+For plain Node, copy `common/` and then `node-dev/` into the project root, including the hidden `.github` folders. The Node config already enables `src/`. Use Node 24, Git and the built-in `node --test` runner. Place tests under `test/` in `*.test.js`, `*.test.cjs` or `*.test.mjs` files. Write the story id as `AC-CAP-1-1` and put `@AC-CAP-1-1` in a literal test name. Comments do not count.
+
+```js
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const cap = require("../src/cap.js");
+
+test("@AC-CAP-1-1 limits the result to 10", () => {
+  assert.equal(cap(12), 10);
+});
+```
+
+Run `node scripts/kit/ci-check.mjs --base origin/main`. These four changes fail the gate.
+
+| Change | Finding |
+|---|---|
+| A. Only four of five clear criteria have tagged tests | `ac-coverage` identifies the fifth criterion. An untested vague criterion on its own still gives `needs-human` in CI. |
+| B. Product code changes without changed tests, or all the changed test files pass on the old product | `red-first` requires at least one reported failure on the old product. The changed tests must also pass at least three times on the new product. |
+| C. An old test's expected value changes to fit the implementation | `assertion-changed` requires a person to review the expectation. |
+| D. With only `src/limits/` allowed, the change also edits `src/money.js` or `azure-pipelines.yml` | `protected` identifies each forbidden path. |
+
+**Cost and limits.** For a product change the gate makes a temporary copy of tracked and non-ignored untracked files, checks out the allowed product paths from the comparison commit, and runs the changed test files **once extra**. It shares the installed `node_modules` directory and removes the copy afterwards. Budget disk space for the copy and time for one more runner start. CI compares with the merge base. `run.redFirst` in the result records the failure count and exit code. The comparison works at file level. One failure across the selected files is enough. It cannot prove which assertion caused the failure, that each test distinguishes the two versions, or that unchanged tests still pass. It does not judge code quality or layering.
+
 ## Install into a repo
-Copy `common/*` and the stack folder (`typescript-playwright/*`, `typescript-cypress/*` or `java/*`) into the repo root. Result:
+Copy `common/*` and the stack folder (`typescript-playwright/*`, `typescript-cypress/*`, `java/*` or `node-dev/*`) into the repo root. Result:
 ```
 .github/copilot-instructions.md              (stack)
 .github/instructions/*.instructions.md       (stack, applyTo globs)
@@ -150,7 +185,7 @@ A second review found 18 gaps and 4 false alarms. All 22 are closed, each with a
 - **False alarms removed:** a comment that names a vague AC (R09), a reader such as `savedCount()` (R12), `@Tag` and `@Test` on one line (R13), a data loop whose `catch` always throws again (R28).
 
 ## Round 3 (18.12)
-Four changes, each with a self-test that was red first (`round 3, T1` to `T4`). Self-test now: 131 tests. **Tool helper files:** `"toolFiles": [ globs ]` in `kit.config.json` (default empty) lists files that a tool writes for itself (for example `.github/agents/ao-*.agent.md`, `.github/hooks/ao.json`, `.github/hooks/.gitignore`). `hidden-work` does not report a listed path, a `.git/info/exclude` line that hides only listed paths (or is exactly a listed pattern), or a listed ignore file that hides only listed paths; anything else stays reported. The config is protected and CI reads it from the base, so the key counts only after a person put it on the base branch. **Vague AC with a trace script:** when the trace fails only because of ACs that the kit reads as vague and untested, the finding is `ac-coverage` with the same message and fields as in the other stacks (CI: `needs-human`; session: a `question` row lets it wait); a clear AC with no test is still `trace`. **Gherkin:** tags above `Rule:` (AC, type, `@known-defect` with its annotation) count for the scenarios of that rule only. **Cypress:** `.and(callback)` is a retry block like `.should(callback)` for `retry-exact`.
+Four changes, each with a self-test that was red first (`round 3, T1` to `T4`). Self-test now: 139 tests. **Tool helper files:** `"toolFiles": [ globs ]` in `kit.config.json` (default empty) lists files that a tool writes for itself (for example `.github/agents/ao-*.agent.md`, `.github/hooks/ao.json`, `.github/hooks/.gitignore`). `hidden-work` does not report a listed path, a `.git/info/exclude` line that hides only listed paths (or is exactly a listed pattern), or a listed ignore file that hides only listed paths; anything else stays reported. The config is protected and CI reads it from the base, so the key counts only after a person put it on the base branch. **Vague AC with a trace script:** when the trace fails only because of ACs that the kit reads as vague and untested, the finding is `ac-coverage` with the same message and fields as in the other stacks (CI: `needs-human`; session: a `question` row lets it wait); a clear AC with no test is still `trace`. **Gherkin:** tags above `Rule:` (AC, type, `@known-defect` with its annotation) count for the scenarios of that rule only. **Cypress:** `.and(callback)` is a retry block like `.should(callback)` for `retry-exact`.
 
 ## Recommended settings (VS Code, company policy permitting; not tested in the lab)
 - `chat.agent.maxRequests`: raise from 25 (for example 60) so the agent can finish the check loop.
@@ -162,7 +197,7 @@ Four changes, each with a self-test that was red first (`round 3, T1` to `T4`). 
 ### Rule `retry-exact` (17.12)
 Found in a real run: asked for an exact count, the agent wrapped "create a record, then compare" in a retry, so a later try could hide a wrong count, and the gate passed it. Now rejected in all stacks: a retry block (`expect.poll`, `toPass`, Awaitility `until` / `untilAsserted`, a Cypress `should` callback, a `retry...` / `eventually...` helper) that also changes data, and a loop that acts and asserts inside `try/catch`. Still fine: a poll that only reads, auto-waiting checks, a data-driven loop. Turn off with `"retryExact": false`. Limit: data changes are recognised by method name (create, post, put, patch, delete, remove, insert, save, submit, send, `cy.request`).
 
-`node --test kit/tests/kit.test.mjs` builds small temp repos and checks that each rule fires and that a clean change passes (131 tests).
+`node --test kit/tests/kit.test.mjs` builds small temp repos and checks that each rule fires and that a clean change passes (139 tests).
 
 See `LAB-RESULTS.md` for every run with numbers.
 

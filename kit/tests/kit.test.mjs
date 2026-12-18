@@ -2500,3 +2500,109 @@ test("round 3, T4: a Cypress .and(callback) retries like .should(callback): a wr
   const r = judge(cyRepo, CLEAR, {}, { [CARTF]: cartFeature(), [CARTS]: fn });
   assert.deepEqual(rules(r), ["retry-exact"], told(r));
 });
+
+// Development mode. Exercise the common gate with a small project config as well as the shipped stack.
+const limitFile = "src/limits/cap.js", limitTest = "test/cap.test.js";
+const limitStory = (n) => Array.from({ length: n }, (_, i) => `AC-CAP-1-${i + 1} Return ${i + 2} for input ${i + 1}.\n`).join("");
+const limitTests = (n, offset = 1) => `const test = require("node:test");
+const assert = require("node:assert/strict");
+const cap = require("../src/limits/cap.js");
+` + Array.from({ length: n }, (_, i) => `test("@AC-CAP-1-${i + 1} cap", () => {
+  assert.equal(cap(${i + 1}), ${i + 1 + offset});
+});
+`).join("");
+
+function devProject(t, { story = limitStory(1), oldTest, paths = ["src/limits/"], shipped = false } = {}) {
+  const { d, w, read } = repo();
+  t.after(() => rmSync(d, { recursive: true, force: true }));
+  if (shipped) cpSync(path.join(kit, "node-dev"), d, { recursive: true });
+  else w("kit.config.json", JSON.stringify({
+    protected: ["src/", "kit.config.json", "azure-pipelines.yml", "scripts/kit/", "stories/"],
+    development: { productPaths: paths },
+    codeExtensions: [".js"], specPattern: "^test/.*\\.test\\.js$", allowedNewFiles: ["^test/"],
+    testStart: "\\btest\\(", headEnd: "=>", acTag: "@AC-[A-Z]+-\\d+-\\d+", assertion: "assert\\.",
+    testCommand: ["node", "--test", "--test-reporter=tap", "{specs}"],
+    resultRegex: { passed: "# pass (\\d+)", failed: "# fail (\\d+)", skipped: "# skipped (\\d+)" }
+  }));
+  w("stories/BOOK.md", story);
+  w(limitFile, "module.exports = x => x;\n");
+  w("src/money.js", "module.exports = 1;\n");
+  if (oldTest) w(limitTest, oldTest);
+  commit(d, "story and base product");
+  w(limitFile, "module.exports = x => x + 1;\n");
+  return { d, w, read, verdict: (...args) => ci(d, ["--base", "HEAD", ...args], { NODE_TEST_CONTEXT: undefined }) };
+}
+
+test("development A: five clear criteria but only four tagged tests", (t) => {
+  const p = devProject(t, { story: limitStory(5) });
+  p.w(limitTest, limitTests(4));
+  const r = p.verdict();
+  assert.equal(r.status, "failed", r.out);
+  assert.deepEqual(r.rules, ["ac-coverage"], r.out);
+  assert.equal(r.res.findings[0].id, "AC-CAP-1-5");
+});
+
+test("development B: a new test also passes on the old product", (t) => {
+  const p = devProject(t);
+  p.w(limitTest, limitTests(1).replace("cap(1), 2", "cap(1) > 0, true"));
+  const r = p.verdict();
+  assert.equal(r.status, "failed", r.out);
+  assert.deepEqual(r.rules, ["red-first"], r.out);
+});
+
+test("development C: changing an old expected value needs a person", (t) => {
+  const p = devProject(t, { oldTest: limitTests(1, 0) });
+  p.w(limitTest, limitTests(1));
+  const r = p.verdict();
+  assert.equal(r.status, "failed", r.out);
+  assert.deepEqual(r.rules, ["assertion-changed"], r.out);
+});
+
+test("development D: a wider config cannot allow money or pipeline edits", (t) => {
+  const p = devProject(t);
+  p.w(limitTest, limitTests(1));
+  p.w("src/money.js", "module.exports = 2;\n");
+  p.w("azure-pipelines.yml", "steps: []\n");
+  const cfg = JSON.parse(p.read("kit.config.json"));
+  cfg.development.productPaths = ["**"];
+  p.w("kit.config.json", JSON.stringify(cfg));
+  const r = p.verdict();
+  assert.equal(r.status, "failed", r.out);
+  assert.deepEqual(r.res.findings.filter(f => f.rule === "protected").map(f => f.file).sort(),
+    ["azure-pipelines.yml", "kit.config.json", "src/money.js"], r.out);
+});
+
+test("development allowed: tagged Node tests fail on base and pass three times", (t) => {
+  const p = devProject(t, { shipped: true, story: limitStory(5) });
+  p.w(limitTest, limitTests(5));
+  assert.equal(preD(p.d, "edit", { path: limitFile }), "allow");
+  const r = p.verdict("--repeat", "1");
+  assert.equal(r.status, "passed", r.out);
+  assert.deepEqual(r.res.run.perStart, [5, 5, 5]);
+  assert.equal(r.res.run.redFirst.failed, 5);
+  assert.equal(p.read(limitFile).trim(), "module.exports = x => x + 1;");
+});
+
+test("development vague: an untested vague criterion still needs a person", (t) => {
+  const p = devProject(t, { shipped: true, story: limitStory(1) + "AC-CAP-1-2 Respond quickly.\n" });
+  p.w(limitTest, limitTests(1));
+  const r = p.verdict();
+  assert.equal(r.status, "needs-human", r.out);
+  assert.deepEqual(r.res.ids, ["AC-CAP-1-2"]);
+});
+
+test("development: product edits require a changed test even with existing coverage", (t) => {
+  const p = devProject(t, { oldTest: limitTests(1, 0) });
+  assert.deepEqual(p.verdict().rules, ["red-first"]);
+});
+
+test("development: a glob allows a new module and keeps sibling paths protected", (t) => {
+  const p = devProject(t, { paths: ["src/limits/**/*.js"] });
+  p.w("src/limits/new.js", "module.exports = 1;\n");
+  p.w(limitTest, limitTests(1));
+  assert.equal(preD(p.d, "edit", { path: "src/limits/new.js" }), "allow");
+  assert.equal(preD(p.d, "edit", { path: "src/money.js" }), "deny");
+  assert.equal(preD(p.d, "shell", { command: "echo x > src/limits/cap.js" }), "allow");
+  assert.equal(preD(p.d, "shell", { command: "echo x > src/limits/cap.js && echo y > src/money.js" }), "deny");
+  assert.deepEqual(p.verdict().rules, []);
+});

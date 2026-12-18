@@ -15,9 +15,10 @@
 // ignore files, XML comments in .jmx, a file with only known-defect tests: see kit/README.md.
 // Review round 2: whole assertion statements, Examples cells, step definitions, inherited tags: see kit/README.md.
 // Round 3: toolFiles, vague AC with a trace script, Gherkin Rule tags, Cypress .and(callback): see kit/README.md.
-import { readFileSync, existsSync } from "node:fs";
+import { readFileSync, existsSync, mkdtempSync, mkdirSync, rmSync, copyFileSync, lstatSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
-import { resolve } from "node:path";
+import { resolve, join, dirname } from "node:path";
 
 const argv = process.argv.slice(2);
 const opt = (name, dflt) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : dflt; };
@@ -30,7 +31,7 @@ const sh = (cmd, args, extra = {}) => spawnSync(cmd, args, { encoding: "utf8", m
 // Through a shell (mvn, npx) the arguments are joined into one line: quote the ones with a space, or
 // "-Dcucumber.filter.tags=not @known-defect" arrives as two arguments and Maven reads "@known-defect" as a phase.
 const shq = (a) => (/[\s&|<>^]/.test(a) && !/^".*"$/.test(a) ? `"${a}"` : a);
-const runCmd = (c) => (c[0] === "node" ? sh(c[0], c.slice(1)) : sh(shq(c[0]), c.slice(1).map(shq), { shell: true }));
+const runCmd = (c, cwd) => (c[0] === "node" ? sh(c[0], c.slice(1), { cwd }) : sh(shq(c[0]), c.slice(1).map(shq), { shell: true, cwd }));
 const git = (...a) => sh("git", a).stdout ?? "";
 const lines = (s) => s.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
 const norm = (p) => p.replace(/\\/g, "/");
@@ -171,10 +172,18 @@ const untracked = new Set(untrackedList);
 // New since the base: untracked, or added and already staged or committed (a commit must not switch the layout rule off).
 const newFiles = new Set(flag("--all") ? [] : names("A").concat(untrackedList));
 const isSpec = (f) => rx(cfg.specPattern).test(f);
+// Only product roots may have holes in their protection. More specific runner settings stay protected.
+const products = (cfg.development?.productPaths ?? []).map((p) => globRe(norm(p).replace(/\/$/, "/**")));
+const productRoot = (p) => ["app/", "src/", "src/main/"].includes(p.toLowerCase());
+const protectedPaths = cfg.protected ?? [];
+const owns = (p, f) => f.toLowerCase().startsWith(p.toLowerCase());
+const isProduct = (f) => products.some((re) => re.test(f)) && !isSpec(f)
+  && !protectedPaths.some((p) => !productRoot(p) && owns(p, f));
+const productChanged = !flag("--all") && changedSet.concat(deleted).some(isProduct);
 const isFeature = (f) => /\.feature$/i.test(f);
 const inScope = (f) => !/^(node_modules|\.work|test-results|playwright-report|target|build)\//.test(f);
 specs = changedSet.filter((f) => isSpec(f) && inScope(f));
-const code = changedSet.filter((f) => inScope(f) && (cfg.codeExtensions ?? []).some((e) => f.endsWith(e)));
+const code = changedSet.filter((f) => inScope(f) && !isProduct(f) && (cfg.codeExtensions ?? []).some((e) => f.endsWith(e)));
 
 // A file with step definitions (@Given / @When / @Then methods, or the configured Then start), now or at the base.
 const STEP = /@(?:Given|When|Then|And|But)\s*\(/;
@@ -182,7 +191,7 @@ const isStepFile = (f) => Boolean(cfg.thenStart) && (cfg.codeExtensions ?? []).s
   && [existsSync(f) ? readFileSync(f, "utf8") : "", sh("git", ["show", `${base}:${f}`]).stdout ?? ""].some((t) => STEP.test(t) || rx(cfg.thenStart).test(t));
 
 // ---------- rule: protected paths are human-owned (letter case does not matter: Windows opens KIT.CONFIG.JSON too) ----------
-const isProtected = (f) => (cfg.protected ?? []).some((p) => f.toLowerCase().startsWith(p.toLowerCase()));
+const isProtected = (f) => protectedPaths.some((p) => owns(p, f)) && !isProduct(f);
 for (const f of [...new Set(changedSet.concat(deleted))]) {
   if (isProtected(f) && !flag("--all"))
     add(f, "protected", "human-owned file changed (story, gate, runner settings, config or product code). Revert it or ask the human.");
@@ -216,7 +225,7 @@ for (const f of deleted) if (isSpec(f)) add(f, "test-deleted", "a test file was 
 
 // ---------- rule: new files only in the framework's places ----------
 for (const f of changedSet) {
-  if (!newFiles.has(f)) continue;
+  if (!newFiles.has(f) || isProduct(f)) continue;
   if (!(cfg.codeExtensions ?? []).some((e) => f.endsWith(e)) && !isSpec(f)) continue;
   if (!inScope(f)) continue;
   if (!(cfg.allowedNewFiles ?? []).some((p) => rx(p).test(f)))
@@ -877,10 +886,44 @@ if (rowsNow) {
 }
 
 // ---------- fresh run of the changed specs ----------
+// Copy the current tests and helpers, including untracked files. A separate Git index lets us
+// check out just the old product, including deleted files and excluding newly added ones.
+const runOnBase = (command) => {
+  const tmp = mkdtempSync(join(tmpdir(), "kit-red-"));
+  try {
+    const cwd = join(tmp, "project");
+    mkdirSync(cwd);
+    const checkedGit = (args, extra) => {
+      const r = sh("git", args, extra);
+      if (r.status !== 0) throw new Error(r.stderr || "Cannot prepare the base product.");
+      return r.stdout;
+    };
+    const current = checkedGit(["ls-files", "-z", "--cached", "--others", "--exclude-standard"]);
+    for (const f of current.split("\0")) {
+      if (!f || isProduct(f) || !existsSync(f) || f.startsWith("node_modules/")) continue;
+      if (!lstatSync(f).isFile()) throw new Error("Cannot copy a link or submodule: " + f);
+      const dest = join(cwd, f);
+      mkdirSync(dirname(dest), { recursive: true });
+      copyFileSync(f, dest);
+    }
+    const env = { ...process.env, GIT_INDEX_FILE: join(tmp, "index") };
+    checkedGit(["read-tree", base], { env });
+    const old = checkedGit(["ls-files", "-z"], { env }).split("\0").filter(isProduct);
+    if (old.length) checkedGit(["checkout-index", "--prefix=" + norm(cwd) + "/", "-z", "--stdin"], { env, input: old.join("\0") + "\0" });
+    if (existsSync("node_modules")) symlinkSync(resolve("node_modules"), join(cwd, "node_modules"), "junction");
+    return runCmd(command, cwd);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
+  }
+};
+
+if (productChanged && !specs.length)
+  add("run", "red-first", "Product code changed without a new or changed test file.");
 // Step definitions that are not specs themselves (Java): any scenario may use them, so the whole suite runs.
-const stepsChanged = changedSet.concat(deleted).some((f) => inScope(f) && !isSpec(f) && isStepFile(f));
+const stepsChanged = changedSet.concat(deleted).some((f) => inScope(f) && !isProduct(f) && !isSpec(f) && isStepFile(f));
 if ((flag("--run") || flag("--repeat")) && (specs.length || stepsChanged)) {
-  const repeat = Number(opt("--repeat", "1"));
+  const requested = Number(opt("--repeat", "1"));
+  const repeat = productChanged ? Math.max(3, requested || 3) : requested;
   // Only runnable specs go to the runner (Cucumber: .feature files, not step files). Only steps changed: run them all.
   let runnable = cfg.runSpecPattern ? specs.filter((f) => rx(cfg.runSpecPattern).test(f)) : specs;
   if ((stepsChanged || !runnable.length) && cfg.runAllSpecs) runnable = [cfg.runAllSpecs];
@@ -888,13 +931,27 @@ if ((flag("--run") || flag("--repeat")) && (specs.length || stepsChanged)) {
   if (whole) runnable = [...new Set(gitz("ls-files", "-z").concat(untrackedList))].filter((f) => isSpec(f) && inScope(f) && existsSync(f));
   const files = runnable.map((f) => (cfg.testTarget ? f.replace(rx(cfg.testTarget.from), cfg.testTarget.to) : f));
   const nativeRepeat = cfg.testCommand.includes("{repeat}");
-  const cmd = cfg.testCommand.filter((a) => !(whole && /\{specs,?\}/.test(a))).flatMap((a) => (a === "{specs}" ? files : a === "{repeat}" ? [String(repeat)] : [a.replace("{specs,}", files.join(","))]))
+  const command = (repeat) => cfg.testCommand.filter((a) => !(whole && /\{specs,?\}/.test(a))).flatMap((a) => (a === "{specs}" ? files : a === "{repeat}" ? [String(repeat)] : [a.replace("{specs,}", files.join(","))]))
     .filter((a, i, arr) => !(repeat === 1 && cfg.repeatFlag && (a === cfg.repeatFlag || arr[i - 1] === cfg.repeatFlag)));
+  const cmd = command(repeat);
   // Known product defects (runners with no "expected to fail", for example Cucumber): the tagged tests are left out of
   // the must-pass run, then run alone, where every one of them must still FAIL. A pass means: remove the tag.
   const kd = cfg.knownDefect;
   const kdHere = kd && runnable.some((f) => existsSync(f) && rx(kd.tag).test(readFileSync(f, "utf8")));
   const main = kd ? cmd.concat(kd.excludeArgs) : cmd;
+  const one = (o, re) => { const all = [...o.matchAll(new RegExp(re.source, "g"))].map((m) => Number(m[1])); return cfg.resultSum ? all.reduce((a, b) => a + b, 0) : all.pop() ?? 0; };
+  let redFirst;
+  if (productChanged && specs.length) {
+    try {
+      const r = runOnBase(command(1).concat(kd?.excludeArgs ?? []));
+      const output = (r.stdout ?? "") + (r.stderr ?? "");
+      redFirst = { failed: one(output, rx(cfg.resultRegex.failed)), exit: r.status };
+      if (!r.status || !redFirst.failed)
+        add("run", "red-first", "No test failure confirmed on the base product. Add a test that exposes the change. " + output.trim().slice(-300));
+    } catch (e) {
+      add("run", "red-first", "Could not run against the base product: " + e.message);
+    }
+  }
   // A runner without a repeat option (Maven, Cypress) is started N times: flakiness shows up the same way.
   const outs = [], codes = [];
   for (let k = 0; k < (nativeRepeat ? 1 : repeat); k++) {
@@ -903,10 +960,10 @@ if ((flag("--run") || flag("--repeat")) && (specs.length || stepsChanged)) {
   }
   const out = outs.join("\n");
   // Summary per start: the LAST match (Maven prints one line per class, then the total), or the SUM (Cypress prints one block per spec).
-  const one = (o, re) => { const all = [...o.matchAll(new RegExp(re.source, "g"))].map((m) => Number(m[1])); return cfg.resultSum ? all.reduce((a, b) => a + b, 0) : all.pop() ?? 0; };
   const num = (re) => outs.reduce((a, o) => a + one(o, re), 0);
   const perStart = outs.map((o) => one(o, rx(cfg.resultRegex.passed))); // every start must have passing tests of its own
   run = { passed: num(rx(cfg.resultRegex.passed)), failed: num(rx(cfg.resultRegex.failed)) + num(rx(cfg.resultRegex.errors ?? "$^")), skipped: num(rx(cfg.resultRegex.skipped)), flaky: num(rx(cfg.resultRegex.flaky ?? "$^")), exit: codes.find((c) => c !== 0) ?? 0, specs: whole ? ["(whole suite)"] : files, ...(perStart.length > 1 ? { perStart } : {}) };
+  if (redFirst) Object.assign(run, { redFirst, repeat });
   let kdOk = false;
   if (kdHere) {
     const before = findings.length;

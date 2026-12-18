@@ -94,6 +94,10 @@ if (mode === "pre") {
     // The protected list: the worktree config plus the config at the session start (an edited config cannot shrink it).
     const baseCfg = (() => { const r = git("show", `${readState(sessionFile) || "HEAD"}:kit.config.json`); return r.status === 0 ? readCfg(r.stdout) : null; })();
     const protectedList = [...new Set([...(cfg.protected ?? []), ...(baseCfg?.protected ?? []), ".git/"].map((p) => String(p).toLowerCase()))];
+    // Only the session-start config can open a product folder. Check every target separately.
+    const products = baseCfg?.development?.productPaths ?? [];
+    const allowed = (p, file) => ["app/", "src/", "src/main/"].includes(p) && file.startsWith(p)
+      && products.some((g) => path.matchesGlob(file, g.toLowerCase().replace(/\\/g, "/").replace(/\/$/, "/**")));
     if (isShell) {
       // The command as the shell gets it (when the arguments are JSON with a command field), else the raw arguments.
       const obj = (() => { const a = ev.toolArgs ?? ev.tool_input; if (a && typeof a === "object") return a; try { return JSON.parse(a); } catch { return null; } })();
@@ -116,7 +120,8 @@ if (mode === "pre") {
         deny("Kit rule: stay in the repo root. Do not cd into a human-owned folder (stories, gate, config, product code) or a folder above one.");
       for (const p of protectedList) {
         // Seen from the repo root, a path is protected when it starts with the entry; also behind an absolute or "../" prefix.
-        const named = new RegExp(`(^|[^\\w./\\-])${esc(p)}|(^|[^\\w.\\-])(([a-z]:)?/|\\.\\./)[^\\s"']*/${esc(p)}`).test(shellText);
+        const text = products.length ? shellText.replace(/[\w./-]+/g, (f) => allowed(p, f) ? " " : f) : shellText;
+        const named = new RegExp(`(^|[^\\w./\\-])${esc(p)}|(^|[^\\w.\\-])(([a-z]:)?/|\\.\\./)[^\\s"']*/${esc(p)}`).test(text);
         if (named && !readOnlyCmd)
           deny(`Kit rule: ${p} is human-owned (stories, gate, runner settings, config, product code). A shell command may only read it (cat, type, grep, rg, findstr, ls, dir, head, tail, wc, git diff/log/show/status, Get-Content, Select-String, node scripts/kit/framework-check.mjs). Do not change it; ask the human.`);
       }
@@ -129,7 +134,7 @@ if (mode === "pre") {
         if (!nargs.includes(p)) continue;
         // A path that is still absolute (or climbs out with "..") after the repo's own path was removed cannot be placed: stay strict there.
         const loose = (t) => /^([a-z]:)?\/|^\.\.\//.test(t);
-        const hit = targets.length ? targets.some((t) => t === p || t.startsWith(p) || (loose(t) && t.includes("/" + p))) : true;
+        const hit = targets.length ? targets.some((t) => t === p || (t.startsWith(p) && !allowed(p, t)) || (loose(t) && t.includes("/" + p))) : true;
         if (hit) deny(`Kit rule: ${p} is human-owned (stories, gate, runner settings, config, product code). Do not change it; ask the human.`);
       }
     }
