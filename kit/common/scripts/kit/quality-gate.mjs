@@ -97,9 +97,15 @@ if (mode === "pre") {
     // Only the session-start config can open a product folder. Check every target separately.
     // Development or refactoring mode; both together is a config error, so no folder opens.
     const both = baseCfg?.development !== undefined && baseCfg?.refactoring !== undefined;
-    const products = both ? [] : (baseCfg?.development ?? baseCfg?.refactoring)?.productPaths ?? [];
-    const allowed = (p, file) => ["app/", "src/", "src/main/"].includes(p) && file.startsWith(p)
-      && products.some((g) => path.matchesGlob(file, g.toLowerCase().replace(/\\/g, "/").replace(/\/$/, "/**")));
+    // Round 4, R9: a list with an entry that is not a non-blank string is a config error too: no folder opens.
+    const listed = both ? [] : (baseCfg?.development ?? baseCfg?.refactoring)?.productPaths ?? [];
+    const products = Array.isArray(listed) && listed.every((g) => typeof g === "string" && g.trim()) ? listed.map((g) => g.toLowerCase().replace(/\\/g, "/")) : [];
+    // Round 4, R10: as in framework-check, a protected folder that a productPaths entry starts with is a product root
+    // (lib/ for "lib/"); the kit's own folders never are.
+    const kitOwned = (p) => [String(baseCfg?.storiesDir ?? "stories/").toLowerCase(), "scripts/kit/", ".github/", ".git/"].some((k) => p.startsWith(k));
+    const root = (p) => ["app/", "src/", "src/main/"].includes(p) || (p.endsWith("/") && !kitOwned(p) && products.some((g) => g.startsWith(p)));
+    const allowed = (p, file) => root(p) && file.startsWith(p)
+      && products.some((g) => path.matchesGlob(file, g.replace(/\/$/, "/**")));
     if (isShell) {
       // The command as the shell gets it (when the arguments are JSON with a command field), else the raw arguments.
       const obj = (() => { const a = ev.toolArgs ?? ev.tool_input; if (a && typeof a === "object") return a; try { return JSON.parse(a); } catch { return null; } })();

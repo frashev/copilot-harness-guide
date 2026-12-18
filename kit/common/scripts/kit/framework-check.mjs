@@ -16,6 +16,7 @@
 // Review round 2: whole assertion statements, Examples cells, step definitions, inherited tags: see kit/README.md.
 // Round 3: toolFiles, vague AC with a trace script, Gherkin Rule tags, Cypress .and(callback): see kit/README.md.
 // Refactoring mode (frozen examples A-D, 18.12): pin-first, no-refactor, pin-weak instead of red-first: see kit/README.md.
+// Round 4: literal node --test files, planted changes in a copy, stricter evidence, product roots: see kit/README.md.
 import { readFileSync, writeFileSync, existsSync, mkdtempSync, mkdirSync, rmSync, copyFileSync, lstatSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -40,7 +41,7 @@ const norm = (p) => p.replace(/\\/g, "/");
 const gitz = (...a) => git(...a).split("\0").filter(Boolean).map(norm);
 
 // toolFiles: repository-relative globs for helper files of a tool, listed by a person in the protected config.
-const globRe = (g) => {
+const globRe = (g, flags = "") => {
   const slash = String.fromCharCode(92), regexChars = new Set([..."^$+?.()|[]{}", slash]);
   let out = "";
   for (let i = 0; i < g.length;) {
@@ -50,7 +51,7 @@ const globRe = (g) => {
     else if (g[i] === "?") { out += "[^/]"; i++; }
     else { out += (regexChars.has(g[i]) ? slash : "") + g[i]; i++; }
   }
-  return new RegExp(`^${out}$`);
+  return new RegExp(`^${out}$`, flags);
 };
 const toolGlobs = (cfg.toolFiles ?? []).map((g) => globRe(norm(g)));
 const isToolFile = (f) => toolGlobs.some((re) => re.test(norm(f)));
@@ -103,10 +104,14 @@ if (sh("git", ["rev-parse", "--verify", "--quiet", `${base}^{commit}`]).status !
 }
 // ---------- rule: one product mode at a time. Development and refactoring judge product changes in opposite ways. ----------
 const refactoring = cfg.refactoring !== undefined;
-if (refactoring && (cfg.development !== undefined || !Array.isArray(cfg.refactoring?.productPaths) || !cfg.refactoring.productPaths.length)) {
-  add("kit.config.json", "config", cfg.development !== undefined
+// Round 4, R9: every entry must be a non-blank string, or the path matchers cannot be built.
+const productPathsOk = (p) => Array.isArray(p) && p.every((x) => typeof x === "string" && x.trim());
+const devPaths = cfg.development?.productPaths;
+if ((refactoring && (cfg.development !== undefined || !productPathsOk(cfg.refactoring?.productPaths) || !cfg.refactoring.productPaths.length))
+  || (!refactoring && devPaths !== undefined && !productPathsOk(devPaths))) {
+  add("kit.config.json", "config", refactoring && cfg.development !== undefined
     ? `"development" and "refactoring" are both set. A person keeps one of them in kit.config.json on the base branch.`
-    : `"refactoring" needs a non-empty "productPaths" list. A person fixes kit.config.json on the base branch.`);
+    : `"${refactoring ? "refactoring" : "development"}" needs a ${refactoring ? "non-empty " : ""}"productPaths" list of folders or globs (non-blank strings). A person fixes kit.config.json on the base branch.`);
   finish(2);
 }
 
@@ -182,13 +187,20 @@ const untracked = new Set(untrackedList);
 const newFiles = new Set(flag("--all") ? [] : names("A").concat(untrackedList));
 const isSpec = (f) => rx(cfg.specPattern).test(f);
 // Only product roots may have holes in their protection. More specific runner settings stay protected.
-const products = ((cfg.development ?? cfg.refactoring)?.productPaths ?? []).map((p) => globRe(norm(p).replace(/\/$/, "/**")));
-const productRoot = (p) => ["app/", "src/", "src/main/"].includes(p.toLowerCase());
+// Round 4, R14: letter case does not matter, as in the pre hook and in the protected list.
+const productPaths = (cfg.development ?? cfg.refactoring)?.productPaths ?? [];
+const products = productPaths.map((p) => globRe(norm(p).replace(/\/$/, "/**"), "i"));
+// Round 4, R10: a protected folder that a productPaths entry starts with is a product root too (lib/ for "lib/").
+// The kit's own folders never are: a more specific protected entry inside a root stays protected.
+const kitOwned = (p) => [storiesDir, "scripts/kit/", ".github/", ".git/"].some((k) => p.toLowerCase().startsWith(k.toLowerCase()));
+const productRoot = (p) => ["app/", "src/", "src/main/"].includes(p.toLowerCase())
+  || (p.endsWith("/") && !kitOwned(p) && productPaths.some((g) => norm(g).toLowerCase().startsWith(p.toLowerCase())));
 const protectedPaths = cfg.protected ?? [];
 const owns = (p, f) => f.toLowerCase().startsWith(p.toLowerCase());
 const isProduct = (f) => products.some((re) => re.test(f)) && !isSpec(f)
   && !protectedPaths.some((p) => !productRoot(p) && owns(p, f));
-const productChanged = !flag("--all") && changedSet.concat(deleted).some(isProduct);
+// Round 4, R8: a full scan (--all) still knows whether the product changed since the base.
+const productChanged = (flag("--all") ? names("ACMRT").concat(untrackedList, names("D")) : changedSet.concat(deleted)).some(isProduct);
 const isFeature = (f) => /\.feature$/i.test(f);
 const inScope = (f) => !/^(node_modules|\.work|test-results|playwright-report|target|build)\//.test(f);
 specs = changedSet.filter((f) => isSpec(f) && inScope(f));
@@ -230,7 +242,16 @@ for (const e of git("ls-files", "-v", "-z").split("\0").filter(Boolean)) {
     if (/(^|\/)\.gitignore$/i.test(f) && !isProtected(f) && !ignoreFileAllowed(f)) add(f, "hidden-work", "an ignore file was added or changed: it can hide new files from the check. Revert it or ask the human.");
 }
 // ---------- rule: deleting tests needs a human ----------
-for (const f of deleted) if (isSpec(f)) add(f, "test-deleted", "a test file was deleted. Only a human may do that.");
+// Round 4, R15: a test file moved without a change (the same content under a new spec path) is not a deleted test.
+const movedTo = new Set();
+const moved = (f) => {
+  const was = git("rev-parse", "--verify", "--quiet", `${base}:${f}`).trim();
+  const to = was && changedSet.find((n) => newFiles.has(n) && !movedTo.has(n) && isSpec(n) && inScope(n)
+    && (!cfg.runSpecPattern || rx(cfg.runSpecPattern).test(n)) && git("hash-object", "--", n).trim() === was);
+  if (to) movedTo.add(to);
+  return Boolean(to);
+};
+for (const f of deleted) if (isSpec(f) && !moved(f)) add(f, "test-deleted", "a test file was deleted. Only a human may do that.");
 
 // ---------- rule: new files only in the framework's places ----------
 for (const f of changedSet) {
@@ -272,7 +293,8 @@ const touchedLines = (fresh, from, to) => {
 // ---------- reading test code: comments, strings, test heads ----------
 // Same length as the input, so every index still points at the same place. Comments become spaces;
 // with strings=true the text inside quotes too (the quotes stay). Gherkin: "#" comment lines and the text of Doc Strings.
-const strip = (text, f, strings) => {
+// With code=true (planted changes only, round 4, R13) the ${ } parts of a template literal stay code.
+const strip = (text, f, strings, code = false) => {
   if (isFeature(f)) {
     let doc = null; // the delimiter of the open Doc String
     return text.replace(/^.+$/gm, (l) => {
@@ -292,13 +314,34 @@ const strip = (text, f, strings) => {
       if (strings) blank(i + 3, j);
       i = j + 3;
     } else if (c === '"' || c === "'" || c === "`") {
-      let j = i + 1;
-      while (j < n && text[j] !== c && (c === "`" || text[j] !== "\n")) { if (text[j] === "\\") j++; j++; }
-      if (strings) blank(i + 1, Math.min(j, n));
+      let j = i + 1, from = i + 1;
+      while (j < n && text[j] !== c && (c === "`" || text[j] !== "\n")) {
+        if (code && c === "`" && text.startsWith("${", j)) {
+          if (strings) blank(from, j);
+          const e = interpolationEnd(text, j + 2), inner = strip(text.slice(j + 2, e), f, strings, code);
+          for (let k = 0; k < inner.length; k++) out[j + 2 + k] = inner[k];
+          j = from = e + 1;
+          continue;
+        }
+        if (text[j] === "\\") j++;
+        j++;
+      }
+      if (strings) blank(from, Math.min(j, n));
       i = j + 1;
     } else i++;
   }
   return out.join("");
+};
+// The closing } of a ${ } interpolation that starts at k (strings inside it are skipped).
+const interpolationEnd = (t, k) => {
+  for (let d = 1, q = null; k < t.length; k++) {
+    const ch = t[k];
+    if (q) { if (ch === "\\") k++; else if (ch === q) q = null; }
+    else if ("\"'`".includes(ch)) q = ch;
+    else if (ch === "{") d++;
+    else if (ch === "}" && --d === 0) return k;
+  }
+  return t.length;
 };
 const GHERKIN_START = "^[ \\t]*(Scenario( Outline| Template)?|Example):";
 const bareAc = cfg.acTag ? cfg.acTag.replace(/^@/, "") : null;
@@ -667,6 +710,8 @@ const exampleRows = (f, text) => {
   });
   return out;
 };
+// A declaration or assignment: the name before "=" (const expected = 1; int expected = 1; expected = 1).
+const DECL = /^\s*(?:(?:export|const|let|var|final|static|private|public|protected|readonly)\s+)*(?:[\w$<>[\],.?]+\s+)?([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=(?![=>])/;
 if (!flag("--all")) {
   const acAll = cfg.acTag ? new RegExp(cfg.acTag + ID_END, "g") : null;
   for (const f of specs.concat(code.filter((x) => !isSpec(x) && isStepFile(x)))) {
@@ -686,6 +731,7 @@ if (!flag("--all")) {
     }
     const oldStatements = feature ? [] : statementsOf(f, was), newStatements = feature ? [] : statementsOf(f, now);
     const oldRows = feature ? exampleRows(f, was) : [], newRows = feature ? exampleRows(f, now) : [], goneRows = [], cameRows = [];
+    const valueNames = new Set(oldStatements.flatMap((s) => [...s.norm.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)(?![\w$.(])/g)].map((x) => x[1])));
     for (const h of hunks) {
       const isOld = (l) => l >= h.a && l < h.a + h.an, isNow = (l) => l >= h.b && l < h.b + h.bn;
       const isAssertion = (l) => rx(cfg.assertion).test(h.minus[l - h.a] ?? "") || expected.has(l);
@@ -699,6 +745,12 @@ if (!flag("--all")) {
         for (const l of own.length ? own : part.slice(0, 1)) bad.add(l);
       }
       for (let l = h.a; isOld(l); l++) if (isAssertion(l) && !same.has(l)) bad.add(l);
+      // Round 4, R4: an expected value kept in a variable. A changed declaration of a name that an old assertion
+      // reads as a value (not a call, not an object) counts as a changed assertion line.
+      h.minus.forEach((m, k) => {
+        const name = m.slice(1).match(DECL)?.[1];
+        if (name && valueNames.has(name) && !h.plus.some((p) => squeeze(p.slice(1)) === squeeze(m.slice(1)))) bad.add(h.a + k);
+      });
       // Examples: a row keeps its expected cells. Pair the rows of the hunk by the same inputs first, then by the same result.
       const left = oldRows.filter((r) => isOld(r.line) || isOld(r.head)), to = newRows.filter((r) => isNow(r.line) || isNow(r.head));
       for (const pair of [(x, y) => x.input === y.input && x.expected === y.expected, (x, y) => x.input === y.input, (x, y) => x.expected === y.expected])
@@ -897,7 +949,8 @@ if (rowsNow) {
 // ---------- fresh run of the changed specs ----------
 // Copy the current tests and helpers, including untracked files. A separate Git index lets us
 // check out just the old product, including deleted files and excluding newly added ones.
-const runOnBase = (command) => {
+// baseProduct=false (round 4, R2/R3): the current product files are copied too, for the planted changes.
+const inCopy = (work, baseProduct = true) => {
   const tmp = mkdtempSync(join(tmpdir(), "kit-red-"));
   try {
     const cwd = join(tmp, "project");
@@ -909,22 +962,25 @@ const runOnBase = (command) => {
     };
     const current = checkedGit(["ls-files", "-z", "--cached", "--others", "--exclude-standard"]);
     for (const f of current.split("\0")) {
-      if (!f || isProduct(f) || !existsSync(f) || f.startsWith("node_modules/")) continue;
+      if (!f || (baseProduct && isProduct(f)) || !existsSync(f) || f.startsWith("node_modules/")) continue;
       if (!lstatSync(f).isFile()) throw new Error("Cannot copy a link or submodule: " + f);
       const dest = join(cwd, f);
       mkdirSync(dirname(dest), { recursive: true });
       copyFileSync(f, dest);
     }
-    const env = { ...process.env, GIT_INDEX_FILE: join(tmp, "index") };
-    checkedGit(["read-tree", base], { env });
-    const old = checkedGit(["ls-files", "-z"], { env }).split("\0").filter(isProduct);
-    if (old.length) checkedGit(["checkout-index", "--prefix=" + norm(cwd) + "/", "-z", "--stdin"], { env, input: old.join("\0") + "\0" });
+    if (baseProduct) {
+      const env = { ...process.env, GIT_INDEX_FILE: join(tmp, "index") };
+      checkedGit(["read-tree", base], { env });
+      const old = checkedGit(["ls-files", "-z"], { env }).split("\0").filter(isProduct);
+      if (old.length) checkedGit(["checkout-index", "--prefix=" + norm(cwd) + "/", "-z", "--stdin"], { env, input: old.join("\0") + "\0" });
+    }
     if (existsSync("node_modules")) symlinkSync(resolve("node_modules"), join(cwd, "node_modules"), "junction");
-    return runCmd(command, cwd);
+    return work(cwd);
   } finally {
     rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
   }
 };
+const runOnBase = (command) => inCopy((cwd) => runCmd(command, cwd));
 
 // ---------- refactoring mode, example D: small planted changes in the changed product files ----------
 // Each finder reads the code with comments and string contents blanked (strip), so only code is changed.
@@ -934,7 +990,8 @@ const MUTATIONS = [
   { kind: "swap-plus-minus", find: (s) => {
     for (const m of s.matchAll(/[+-]/g)) {
       const i = m.index, c = s[i], before = s.slice(Math.max(0, i - 40), i).trimEnd();
-      if (s[i - 1] === c || s[i + 1] === c || s[i + 1] === "=" || !/[\w$)\]]$/.test(before) || KEYWORD_END.test(before) || /(?:^|[^\w$.])\d[\d.]*[eE]$/.test(before)) continue;
+      // Round 4, R12: a closing quote ends an operand too (string contents are blanked, so a quote before a code "+" closes a string).
+      if (s[i - 1] === c || s[i + 1] === c || s[i + 1] === "=" || !/[\w$)\]"'`]$/.test(before) || KEYWORD_END.test(before) || /(?:^|[^\w$.])\d[\d.]*[eE]$/.test(before)) continue;
       return { at: i, from: c, to: c === "+" ? "-" : "+" };
     }
     return null;
@@ -955,36 +1012,38 @@ const MUTATIONS = [
   } },
 ];
 // The first change of each kind that applies (files in path order), one at a time; the test command runs after each.
-// The files are put back from the bytes read before, also when a run throws or the process ends early.
-const plantChanges = (files, command, failedOf) => {
+// Round 4, R2/R3: the changes are planted in a temporary copy of the work tree (the same copy as for the base run, with
+// the current product), so a stopped check or a test that writes files cannot change the real working tree. The copy
+// must pass the tests unchanged first (control run): else a failure there would count as a caught change.
+const plantChanges = (files, command, caughtBy) => {
   const original = new Map(files.map((f) => [f, readFileSync(f)]));
-  const restore = () => { for (const [f, bytes] of original) if (!existsSync(f) || !readFileSync(f).equals(bytes)) writeFileSync(f, bytes); };
   const tree = () => git("status", "--porcelain=v1", "-z", "--untracked-files=all") + "\0" + git("diff", "--binary", "--no-ext-diff", "--no-color");
   const before = tree(), planted = [];
-  process.on("exit", restore);
-  try {
-    for (const m of MUTATIONS) for (const f of files) {
-      const text = original.get(f).toString("utf8"), hit = m.find(strip(text, f, true));
-      if (!hit) continue;
-      planted.push({ file: f, line: text.slice(0, hit.at).split("\n").length, kind: m.kind, change: `${hit.from} -> ${hit.to}`,
-        text: text.slice(0, hit.at) + hit.to + text.slice(hit.at + hit.from.length) });
-      break;
-    }
+  for (const m of MUTATIONS) for (const f of files) {
+    const text = original.get(f).toString("utf8"), hit = m.find(strip(text, f, true, true));
+    if (!hit) continue;
+    planted.push({ file: f, line: text.slice(0, hit.at).split("\n").length, kind: m.kind, change: `${hit.from} -> ${hit.to}`,
+      text: text.slice(0, hit.at) + hit.to + text.slice(hit.at + hit.from.length) });
+    break;
+  }
+  const copyRun = (work) => { try { return inCopy(work, false); } catch { return false; } };
+  const control = !planted.length || copyRun((cwd) => {
+    const c = runCmd(command, cwd), cout = (c.stdout ?? "") + (c.stderr ?? "");
+    if (c.status !== 0 || caughtBy(cout)) return false;
     for (const p of planted) {
+      const at = join(cwd, p.file);
       try {
-        writeFileSync(p.file, p.text);
-        const r = runCmd(command), out = (r.stdout ?? "") + (r.stderr ?? "");
-        p.caught = r.status !== 0 || failedOf(out) > 0;
+        writeFileSync(at, p.text);
+        const r = runCmd(command, cwd);
+        p.caught = caughtBy((r.stdout ?? "") + (r.stderr ?? ""));
       } finally {
-        writeFileSync(p.file, original.get(p.file));
+        writeFileSync(at, original.get(p.file));
       }
     }
-  } finally {
-    restore();
-    process.off("exit", restore);
-  }
+    return true;
+  });
   const restored = [...original].every(([f, bytes]) => existsSync(f) && readFileSync(f).equals(bytes)) && tree() === before;
-  return { planted: planted.map(({ text, ...p }) => p), restored };
+  return { planted: planted.map(({ text, caught = false, ...p }) => ({ ...p, caught })), restored, control };
 };
 
 if (productChanged && !specs.length)
@@ -992,7 +1051,7 @@ if (productChanged && !specs.length)
     ? "Product code changed without a new or changed test file. In a refactoring, first add tests that pin the present behaviour (they must pass on the old code), then change the structure."
     : "Product code changed without a new or changed test file.");
 // Example C: a refactoring that changes no product code is not a refactoring.
-if (refactoring && !flag("--all") && !productChanged)
+if (refactoring && !productChanged)
   add("run", "no-refactor", "Refactoring mode is on, but no file under the product paths changed. Do the refactoring the story describes, or ask the human.");
 // Step definitions that are not specs themselves (Java): any scenario may use them, so the whole suite runs.
 const stepsChanged = changedSet.concat(deleted).some((f) => inScope(f) && !isProduct(f) && !isSpec(f) && isStepFile(f));
@@ -1011,7 +1070,11 @@ if ((flag("--run") || flag("--repeat")) && (specs.length || stepsChanged || full
   const toFiles = (list) => list.map((f) => (cfg.testTarget ? f.replace(rx(cfg.testTarget.from), cfg.testTarget.to) : f));
   const files = toFiles(runnable);
   const nativeRepeat = cfg.testCommand.includes("{repeat}");
-  const commandFor = (list, all, repeat) => cfg.testCommand.filter((a) => !(all && /\{specs,?\}/.test(a))).flatMap((a) => (a === "{specs}" ? list : a === "{repeat}" ? [String(repeat)] : [a.replace("{specs,}", list.join(","))]))
+  // Round 4, R1/R11: "node --test" reads each file argument as a glob, so test/[cap].test.js would run test/c.test.js.
+  // A character class makes each special character literal ({ } then fails to run instead of running other files).
+  const nodeTest = cfg.testCommand[0] === "node" && cfg.testCommand.includes("--test");
+  const literal = (f) => (nodeTest && existsSync(f) ? f.replace(/[[*?{(]/g, "[$&]") : f);
+  const commandFor = (list, all, repeat) => cfg.testCommand.filter((a) => !(all && /\{specs,?\}/.test(a))).flatMap((a) => (a === "{specs}" ? list.map(literal) : a === "{repeat}" ? [String(repeat)] : [a.replace("{specs,}", list.join(","))]))
     .filter((a, i, arr) => !(repeat === 1 && cfg.repeatFlag && (a === cfg.repeatFlag || arr[i - 1] === cfg.repeatFlag)));
   const command = (repeat) => commandFor(files, whole, repeat);
   const cmd = command(repeat);
@@ -1028,9 +1091,11 @@ if ((flag("--run") || flag("--repeat")) && (specs.length || stepsChanged || full
       const r = runOnBase((refactoring ? commandFor(toFiles(pinRunnable), false, 1) : command(1)).concat(kd?.excludeArgs ?? []));
       const output = (r.stdout ?? "") + (r.stderr ?? "");
       if (refactoring) {
-        pinFirst = { passed: one(output, rx(cfg.resultRegex.passed)), failed: one(output, rx(cfg.resultRegex.failed)) + one(output, rx(cfg.resultRegex.errors ?? "$^")), exit: r.status };
-        if (r.status !== 0 || pinFirst.failed || !(pinFirst.passed > 0))
-          add("run", "pin-first", `The new or changed tests do not pass on the base product (passed=${pinFirst.passed} failed=${pinFirst.failed} exit=${pinFirst.exit}), so they do not pin the present behaviour. A refactoring keeps the behaviour: test what the old code already does, through an interface it already has. ` + output.trim().slice(-300));
+        // Round 4, R6: a skipped (or todo) test did not pass on the base product.
+        pinFirst = { passed: one(output, rx(cfg.resultRegex.passed)), failed: one(output, rx(cfg.resultRegex.failed)) + one(output, rx(cfg.resultRegex.errors ?? "$^")),
+          skipped: one(output, rx(cfg.resultRegex.skipped)) + one(output, rx(cfg.resultRegex.flaky ?? "$^")), exit: r.status };
+        if (r.status !== 0 || pinFirst.failed || pinFirst.skipped || !(pinFirst.passed > 0))
+          add("run", "pin-first", `The new or changed tests do not pass on the base product (passed=${pinFirst.passed} failed=${pinFirst.failed} skipped=${pinFirst.skipped} exit=${pinFirst.exit}), so they do not pin the present behaviour. A refactoring keeps the behaviour: test what the old code already does, through an interface it already has. ` + output.trim().slice(-300));
       } else {
         redFirst = { failed: one(output, rx(cfg.resultRegex.failed)), exit: r.status };
         if (!r.status || !redFirst.failed)
@@ -1077,15 +1142,30 @@ if ((flag("--run") || flag("--repeat")) && (specs.length || stepsChanged || full
   });
   if (run.exit !== 0 || run.failed || (perStart.includes(0) && !onlyKd) || run.skipped || run.flaky)
     add("run", "fresh-run", `fresh run: passed=${run.passed} failed=${run.failed} skipped=${run.skipped} flaky=${run.flaky} exit=${run.exit}${perStart.length > 1 ? ` (passed per start: ${perStart.join(", ")})` : ""}. ${out.trim().split("\n").slice(-6).join(" / ")}`);
+  // Round 4, R5: in a refactoring every test that existed at the base must still run (Node TAP output names each test).
+  // A test that is no longer registered (turned into a plain function, or behind "if (false)") does not appear there.
+  const tap = (o) => /^TAP version/m.test(o);
+  if (fullSuite && tap(out)) {
+    const ran = new Set([...out.matchAll(/^\s*(?:not )?ok \d+ - (.*?)(\s+# (?:SKIP|TODO)\b.*)?\r?$/gm)].filter((m) => !m[2]).map((m) => m[1].replace(/\\(.)/g, "$1")));
+    const told = new Set(findings.filter((x) => ["test-deleted", "ac-tag-removed", "assertion-changed"].includes(x.rule)).map((x) => x.file));
+    for (const f of gitz("ls-tree", "-r", "-z", "--name-only", base).filter((x) => isSpec(x) && inScope(x) && !told.has(x)))
+      for (const name of [...new Set(baseTests(f).map((x) => x.name))].filter((x) => x && !/[\\$]/.test(x)))
+        if (!ran.has(name)) add(f, "test-deleted", `the test "${name}" existed at the base but did not run. Only a human may remove a test: register and run it again.`);
+  }
   // Example D: only green pinning tests are worth testing. At least 2 of 3 planted changes must make the suite fail;
   // with fewer plantable changes all but one, at least 1.
   if (fullSuite && specs.length && !findings.some((f) => f.rule === "pin-first" || f.rule === "fresh-run")) {
     const targets = changedSet.filter((f) => isProduct(f) && (cfg.codeExtensions ?? []).some((e) => f.endsWith(e))).sort();
-    const failedOf = (o) => one(o, rx(cfg.resultRegex.failed)) + one(o, rx(cfg.resultRegex.errors ?? "$^"));
-    const { planted, restored } = plantChanges(targets, command(1).concat(kd?.excludeArgs ?? []), failedOf);
+    // Round 4, R7: only a failed test counts as caught. Node TAP: a failure of the test code itself, not a timeout,
+    // a cancel or a test process that ended early. A runner exit code alone does not count.
+    const codeFailures = (o) => (o.match(/^[ \t]*---\r?\n[\s\S]*?^[ \t]*\.\.\.\r?$/gm) ?? []).filter((b) => /failureType: 'testCodeFailure'/.test(b) && !/^\s*exitCode:/m.test(b)).length;
+    const caughtBy = (o) => (tap(o) ? codeFailures(o) : one(o, rx(cfg.resultRegex.failed)) + one(o, rx(cfg.resultRegex.errors ?? "$^"))) > 0;
+    const { planted, restored, control } = plantChanges(targets, command(1).concat(kd?.excludeArgs ?? []), caughtBy);
     const caught = planted.filter((p) => p.caught).length, required = planted.length >= 3 ? 2 : Math.max(1, planted.length - 1);
     run.mutations = { planted, caught, required };
-    if (caught < required)
+    if (!control)
+      add("run", "pin-weak", "the tests do not pass unchanged in a temporary copy of the work tree (tracked and new files; files that git ignores are not copied), so the planted changes cannot be judged. Make the tests independent of ignored files, or ask the human.");
+    else if (caught < required)
       add("run", "pin-weak", `the tests caught ${caught} of ${planted.length} small planted change(s) in the changed product files; at least ${required} must make them fail. ${planted.length ? planted.map((p) => `${p.file}:${p.line} ${p.kind} (${p.change}) ${p.caught ? "caught" : "missed"}`).join("; ") + "." : "No change could be planted (no binary + or -, no < or >, no number above 1 in the changed code)."} Pin the present behaviour with exact values, also at the edges.`);
     if (!restored)
       add("run", "mutation-restore", "after the planted changes the working tree is not byte-identical to the state before. A person must look at it (git status, git diff).");
