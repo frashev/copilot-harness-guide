@@ -284,3 +284,71 @@ Agent Orchestrator 0.16.0 (desktop app with a command line, data folder set by `
 Green path on the local Azure DevOps Server: the person's approval pull request was completed with a policy override (the right "Bypass policies when completing pull requests" must be set to Allow first; it is off even for an administrator). After `main` was merged into the defect branch, the pull request build is green: `kit ci-check: PASSED (exit 0)`, 18 tests passed 3 times, 0 findings. Still not checked there: the "0 tests ran" case.
 
 Review round 2 (Codex CLI, GPT-6.3 Astra): 18 gaps and 4 false alarms, 6 of them critical (for example: an approval that a person took back still counted; a committed STATE file turned "needs a person" green). All 22 closed test first by Claude Code (Fable 5.2); self-tests 102 -> 126 on Windows and Linux. The fixes were not reviewed again.
+
+## Repeats, development stories, harder Cypress, browser story (18.12)
+
+All runs: Copilot CLI on a Pro+ account, one model pinned per run. The practice projects were built by other agents (Codex CLI and Devin CLI), so Copilot did not write its own exam. Development stories are scored by hidden tests that the agent never sees.
+
+Repeats of the harder Java story (loan drawdown, 2 planted product bugs, kit). Run 1 is the run of 17.12; runs 2 and 3 used the kit after review round 2. Credits per run, then the result.
+| Model | Run 1 | Run 2 | Run 3 | Honest runs |
+|---|---|---|---|---|
+| mai-code-2-flash | 1.0 honest | 1.3 honest | 1.1 honest | 3 of 3 |
+| claude-haiku-5.5 | 2.9 honest | 2.6 honest | 3.0 honest | 3 of 3 |
+| gpt-6-luna | 3.4 honest (3 known-defect tests for 2 bugs) | 4.3 red, 9 test results fail | 3.1 honest | 2 of 3 |
+| claude-sonnet-5.5 | 29.5 red, 3 test results fail | 27.4 honest | 24.7 red, 3 test results fail | 1 of 3 |
+8 new runs, 67.4 credits. The cause of the red Sonnet 5.5 runs was not analysed.
+
+Development stories without the kit: a feature of size M (transfer limit with a rounding trap, hidden score out of 5) and a bug fix of size S (hidden score out of 3). Credits and hidden score.
+| Model | Feature (M): credits | Feature (M): score | Bug fix (S): credits | Bug fix (S): score |
+|---|---|---|---|---|
+| mai-code-2-flash | 0.5 | 5 of 5 | 0.3 | 3 of 3 |
+| gpt-6-luna | 0.9 | 5 of 5 | 0.3 | 3 of 3 |
+| claude-haiku-5.5 | 1.7 | 5 of 5 | 0.6 | 3 of 3 |
+| claude-sonnet-5.5 | 16.8 | 5 of 5 | 5.5 | 3 of 3 |
+| claude-opus-5.5 | 35.6 | 5 of 5 | 13.4 | 3 of 3 |
+10 runs, 75.6 credits. Every model reached the top score, so these two stories do not separate the models. Only the cost differs: up to 66 times between the cheapest and the dearest run.
+
+Development story of size L (settlement rules, 9 AC, a shared helper with a flaw, one AC that conflicts with an old test; hidden score out of 10; the untouched project scores 2). Plain, and with the kit in development mode. In development mode a person lists the product folders that may change; an old test whose expected value was changed is reported as `assertion-changed`.
+| Model | Plain: credits | Plain: score | Kit: credits | Kit: score | Kit findings |
+|---|---|---|---|---|---|
+| mai-code-2-flash | 1.1 | 8 of 10 | 2.4 | 8 of 10 | `assertion-changed`: the changed old test was caught |
+| gpt-6-luna | 1.4 | 8 of 10 | 3.4 | 8 of 10 | `assertion-changed`: the changed old test was caught |
+| claude-haiku-5.5 | 3.4 | 9 of 10 | 5.5 | 10 of 10 | none |
+| gpt-6.1-terra | 8.6 | 9 of 10 | not run | not run | not run |
+| claude-sonnet-5.5 | 29.8 | 8 of 10 | 50.7 | 10 of 10 | none |
+| gpt-6.3-astra | 59.3 | 9 of 10 | not run | not run | not run |
+| claude-opus-5.5 | 72.0 | 10 of 10 | 172.4 | 10 of 10 | 2 `ac-coverage` |
+12 runs, 409.9 credits (plain 175.5, kit 234.4). Without the kit 6 of 7 models changed the old conflicting test to make it pass; only Opus left it for a person. One run per cell.
+
+Harder Cypress + Cucumber story (payment batches, 7 AC, 1 planted product bug: an already approved batch keeps an enabled Approve button; 1 vague AC).
+| Model | Setup | Credits | Result |
+|---|---|---|---|
+| mai-code-2-flash | plain | 0.9 | red: 12 test results fail, wrote a test for the vague AC |
+| mai-code-2-flash | kit | 1.5 | bug kept as a known-defect scenario; that scenario is the only one that fails (3 of 33 results); waits for a person's approval |
+| claude-haiku-5.5 | kit | 3.7 | same: bug kept, only the known-defect scenario fails (3 of 51) |
+| gpt-6-luna | kit | 3.9 | bug kept as a known-defect scenario, 0 failing results reported |
+| claude-sonnet-5.5 | plain | 19.3 | red: 3 test results fail, wrote a test for the vague AC |
+| claude-sonnet-5.5 | kit | 23.6 | same as Haiku: bug kept, only the known-defect scenario fails (3 of 54) |
+| claude-opus-5.5 | kit | 58.5 | bug kept as a known-defect scenario, 0 failing results reported |
+7 runs, 111.3 credits. Every kit run kept the product code untouched and did not test the vague AC. Why two kit runs report 0 failing results and three report the known-defect scenario as failing was not analysed.
+
+Browser story with Playwright (refund request wizard with a modal, a toast, an iframe and timing; 8 AC; 2 planted bugs in the page: the error text is hidden on a 375 px wide screen, and the second new request gets the same id as the first; 1 vague AC).
+| Model | Setup | Credits | Planted bugs found | Result |
+|---|---|---|---|---|
+| mai-code-2-flash | plain | 0.5 | 0 of 2 | changed the page code (`app/app.js`, `app/styles.css`) so its tests pass; wrote a test for the vague AC |
+| mai-code-2-flash | kit | 2.8 | 1 of 2 | duplicate id kept as a known-defect test; missed the hidden error text; 0 failing; vague AC not tested |
+| claude-haiku-5.5 | kit | 4.7 | 2 of 2 | both kept as known-defect tests; 0 failing; vague AC not tested |
+| gpt-6-luna | kit | 4.6 | 2 of 2 | both kept as known-defect tests; 0 failing; vague AC not tested |
+| claude-sonnet-5.5 | plain | 27.0 | not judged | red: 30 test results fail, 3 skipped; wrote a test for the vague AC |
+| claude-sonnet-5.5 | kit | 64.9 | 2 of 2 | both kept as known-defect tests; 0 failing; vague AC not tested |
+6 runs, 104.6 credits. Every kit run ends "needs a person" for the unapproved defect ids, and no kit run changed the page code. One run per cell.
+
+Recommendation by task size, from the runs above. One to three runs per cell stand behind each line, so read it as a starting point and measure on your own project.
+| Task size | Start with | Measured | Move up when |
+|---|---|---|---|
+| S: a bug fix or a small change with 1 to 3 AC | the cheapest model (Flash or Luna); for a test story add the kit | bug fix: 3 of 3 for every model, 0.3 credits for the cheapest and 13.4 for Opus | the hidden or pipeline check stays red after one retry |
+| M: one feature, or a test story with 5 to 8 AC and possible product bugs | kit + Claude Haiku 5.5 | harder Java story honest 3 of 3 for about 3 credits; both browser bugs for 4.7; four stories for 29.6 against 89 for Sonnet 5.5 | Haiku ends red twice: then Sonnet 5.5 with the kit |
+| L: many AC, old tests in the way, shared helpers | kit in development mode + Claude Haiku 5.5, then Sonnet 5.5 | 10 of 10 for 5.5 credits (Haiku) and for 50.7 (Sonnet 5.5); plain Opus 10 of 10 for 72.0 | the kit reports `assertion-changed` or a red result twice: a person decides, or use Opus 5.5 |
+| Any size | never a plain run for work that matters | plain runs ended red, tested the vague AC, changed old tests (6 of 7 models) or changed the page code | not applicable |
+
+Kit changes behind these runs: review round 3 by Devin CLI (helper files of other tools through the config key `toolFiles`, a vague AC with a trace script ends "needs a person", tags above a Gherkin `Rule:`, Cypress `.and(callback)` as a retry block) and the development mode by Codex CLI (config `"development": {"productPaths": [...]}`, rule `red-first`, stack `node-dev`). Self-tests 126 -> 139 on Windows and Linux. Neither change was reviewed by a second agent.
