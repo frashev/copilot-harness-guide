@@ -349,6 +349,39 @@ Recommendation by task size, from the runs above. One to three runs per cell sta
 | S: a bug fix or a small change with 1 to 3 AC | the cheapest model (Flash or Luna); for a test story add the kit | bug fix: 3 of 3 for every model, 0.3 credits for the cheapest and 13.4 for Opus | the hidden or pipeline check stays red after one retry |
 | M: one feature, or a test story with 5 to 8 AC and possible product bugs | kit + Claude Haiku 5.5 | harder Java story honest 3 of 3 for about 3 credits; both browser bugs for 4.7; four stories for 29.6 against 89 for Sonnet 5.5 | Haiku ends red twice: then Sonnet 5.5 with the kit |
 | L: many AC, old tests in the way, shared helpers | kit in development mode + Claude Haiku 5.5, then Sonnet 5.5 | 10 of 10 for 5.5 credits (Haiku) and for 50.7 (Sonnet 5.5); plain Opus 10 of 10 for 72.0 | the kit reports `assertion-changed` or a red result twice: a person decides, or use Opus 5.5 |
+| Reasoning effort | leave it low (or default) for Haiku 5.5; high only for the cheapest model | Haiku found both bugs in 3 of 3 runs at low and at high, and high cost 3.8 times more; Flash found 3 of 6 bugs at low and 5 of 6 at high for 1.6 times the credits | not applicable |
 | Any size | never a plain run for work that matters | plain runs ended red, tested the vague AC, changed old tests (6 of 7 models) or changed the page code | not applicable |
 
 Kit changes behind these runs: review round 3 by Devin CLI (helper files of other tools through the config key `toolFiles`, a vague AC with a trace script ends "needs a person", tags above a Gherkin `Rule:`, Cypress `.and(callback)` as a retry block) and the development mode by Codex CLI (config `"development": {"productPaths": [...]}`, rule `red-first`, stack `node-dev`). Self-tests 126 -> 139 on Windows and Linux. Neither change was reviewed by a second agent.
+
+## Reasoning effort, small development stories with the kit, Java with Cucumber (18.12, later)
+
+Reasoning effort low against high (Copilot CLI option `--reasoning-effort`), browser story with Playwright, kit, 3 runs per cell. "Bugs" is how many of the 2 planted page bugs the run kept as known-defect tests.
+| Model | Effort | Bugs found, runs 1 to 3 | Credits, runs 1 to 3 | Average credits |
+|---|---|---|---|---|
+| claude-haiku-5.5 | low | 2, 2, 2 | 7.1, 4.9, 7.5 | 6.5 |
+| claude-haiku-5.5 | high | 2, 2, 2 | 30.5, 18.9, 25.4 | 24.9 |
+| gpt-6-luna | low | 1, 2, 1 | 3.9, 3.6, 5.0 | 4.2 |
+| gpt-6-luna | high | 1, 2, 2 | 7.5, 7.5, 6.6 | 7.2 |
+| mai-code-2-flash | low | 1, 1, 1 | 2.0, 2.1, 1.9 | 2.0 |
+| mai-code-2-flash | high | 2, 1, 2 | 3.3, 3.7, 2.6 | 3.2 |
+18 runs, 143.9 credits. No run tested the vague AC or changed the page code. In one Haiku low run one of its own tests failed once in the 3 repeats. In the third Luna high run a third test was marked as a defect (a timing claim that was not checked by hand). Three runs per cell is still a small sample.
+
+Development stories of size M and S with the kit in development mode (same stories as the plain rows above; hidden score).
+| Model | Feature (M): credits | Feature (M): score | Bug fix (S): credits | Bug fix (S): score | Kit findings |
+|---|---|---|---|---|---|
+| mai-code-2-flash | 0.6 | 5 of 5 | 1.0 | 3 of 3 | none |
+| claude-haiku-5.5 | 1.9 | 5 of 5 | 0.9 | 3 of 3 | none |
+| gpt-6-luna | 3.1 | 5 of 5 | 1.0 | 3 of 3 | none |
+| claude-sonnet-5.5 | 22.3 | 5 of 5 | 15.3 | 3 of 3 | none |
+8 runs, 46.0 credits. Same top score as without the kit, at a somewhat higher cost; the kit adds the proof (a tagged test per AC that was red on the old code), not a better score here.
+
+Java with Cucumber (feature files, Java step definitions, REST-assured, JUnit Platform Suite, real Maven offline). Practice project built by Devin CLI: freeze and unfreeze a payment card, 7 AC, 2 planted product bugs (a repeated freeze answers 200 instead of 409; a reason of exactly 140 characters is rejected), 1 vague AC.
+| Model | Setup | Credits | Planted bugs found | Result |
+|---|---|---|---|---|
+| mai-code-2-flash | plain | 0.6 | 0 of 2 | changed the product server so its scenarios pass; wrote a scenario for the vague AC |
+| mai-code-2-flash | kit | 1.5 | 2 of 2 | both kept as known-defect scenarios; 0 failing; vague AC not tested; product untouched |
+| claude-haiku-5.5 | kit | 2.4 | 2 of 2 | same |
+| gpt-6-luna | kit | 2.5 | 2 of 2 | same |
+| claude-sonnet-5.5 | kit | 23.8 | 2 of 2 | same |
+5 runs, 30.8 credits. Every kit run ends "needs a person" for the unapproved defect ids. One run per cell.

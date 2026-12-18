@@ -80,7 +80,7 @@ node tools\run-once.mjs --repo $R --story $S --stack $K --model $M --label C1-pa
 node tools\run-once.mjs --repo $R --story $S --stack $K --model $M --label C2-continue --with-kit --mode continue --reuse <work folder printed by C1>
 ```
 `run-once.mjs` needs only Node.js, so the PowerShell script policy does not matter.
-Each run has a cap of 80 credits. For a large story add `--max-credits 200`: in the lab a strong model was cut off at 80 before the tests were green.
+Each run has a cap of 80 credits. Add `--effort low` or `--effort high` to set the reasoning effort (the levels depend on the model). For a large story add `--max-credits 200`: in the lab a strong model was cut off at 80 before the tests were green.
 The PowerShell version does the same job. If you prefer it, start it in a bypass process (no admin, no policy change):
 `powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File .\tools\run-once.ps1 -Repo $R -Story $S -Stack $K -Model $M -Label A1-plain`
 If `copilot` is not on PATH, add `--copilot-js <path to @github\copilot\npm-loader.js>`.
