@@ -2475,7 +2475,7 @@ test("round 3, T3: Gherkin: tags above 'Rule:' (AC, type, @known-defect with its
   // a scenario before the rule, and a scenario in a second rule without tags, gain nothing
   const outside = `Feature: Cart\n\n  Scenario: outside\n    Then count is 2\n\n  @${C1} @api\n  Rule: counting\n\n    Scenario: inside\n      Then count is 2\n\n  Rule: other\n\n    Scenario: second\n      Then count is 2\n`;
   r = judge(cyRepo, CLEAR, {}, { [CARTF]: outside });
-  assert.deepEqual(r.findings.map((f) => `${f.rule} ${f.file}`).sort(), [`ac-tag ${CARTF}:3`, `ac-tag ${CARTF}:14`, `type-tag ${CARTF}:3`, `type-tag ${CARTF}:14`], told(r));
+  assert.deepEqual(r.findings.map((f) => `${f.rule} ${f.file}`).sort(), [`ac-tag ${CARTF}:14`, `ac-tag ${CARTF}:3`, `type-tag ${CARTF}:14`, `type-tag ${CARTF}:3`], told(r));
   // @known-defect above Rule: needs the annotation; with it the id needs a person's approval. The scenario before the rule is not a known defect.
   const story = CLEAR + `${C2} shows 3 items\n`, before = `Feature: Cart\n\n  @${C2} @api\n  Scenario: other\n    Then count is 3\n\n`;
   const kdRule = (note) => before + `${note}  @${C1} @api @known-defect\n  Rule: broken count\n\n    Scenario: count\n      Then count is 2\n`;
@@ -2496,7 +2496,7 @@ test("round 3, T4: a Cypress .and(callback) retries like .should(callback): a wr
     r = judge(cyRepo, CLEAR, {}, { [CARTF]: cartFeature(), [CARTS]: step("") });
     assert.deepEqual(r.findings, [], arg);
   }
-  const fn = `import { Then } from "@badeball/cypress-cucumber-preprocessor";\nThen("count is 2", () => { cartPage.count().should("be.visible").and(function (n) { cy.request("POST", "/items", {}); expect(n).to.eq(2); }); });\n`;
+  const fn = `import { Then } from "@badeball/cypress-cucumber-preprocessor";\nThen("count is 2", () => { cartPage.count().should("be.visible").and(function (n) { cartPage.createItem(); expect(n).to.eq(2); }); });\n`;
   const r = judge(cyRepo, CLEAR, {}, { [CARTF]: cartFeature(), [CARTS]: fn });
   assert.deepEqual(rules(r), ["retry-exact"], told(r));
 });

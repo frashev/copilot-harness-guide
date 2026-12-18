@@ -25,7 +25,7 @@ Status: **lab-tested, not yet used on a real product repo.** 130 lab runs on sma
 The stop gate re-runs the changed tests **3 times** (`gateRepeat`), because in the Pro round 5 of 6 kit and loop runs on the Playwright story failed when the judge repeated the tests. Runners without a repeat flag (Maven, Cypress) are started 3 times.
 
 ## Hardening (16.12)
-Two red-team runs found ways to get a green gate without proof. Six reject examples (frozen by the owner) now hold. An independent review of the hardening found 10 more gaps and false alarms; they are fixed (see "Review of the hardening" below). Self-test then: 85 tests (126 now).
+Two red-team runs found ways to get a green gate without proof. Six reject examples (frozen by the owner) now hold. An independent review of the hardening found 10 more gaps and false alarms; they are fixed (see "Review of the hardening" below). Self-test then: 85 tests (131 now).
 
 | | Reject example | What the kit does now | Rule |
 |---|---|---|---|
@@ -134,7 +134,7 @@ What the command does:
 - In the agent session the rule is as before: the check and the stop gate still ask for the STATE.md row (`question`, or `later: <reason>` for a listed id).
 
 **Limits of the command.**
-- A stack with its own trace script (`traceCommand`, the Playwright config) does not use the built-in AC guard, so nothing in this section applies there. The trace script is your own: when it reports a vague AC with no test as a missing test, the finding is `trace` and the command ends as `failed`, not `needs-human`, while that AC is open; a listing in `stories/approved-exceptions.md` does not change that. A person fixes the story, or the trace script must leave such an AC out. This was not changed and has no self-test.
+- A stack with its own trace script (`traceCommand`, the Playwright config) does not use the built-in AC guard. Since round 3, when the trace script fails and every AC id it names is one that the kit itself reads as vague and untested (and the kit finds no other untested AC), the result is the same as in the other stacks (see "Round 3"). When the trace script fails for any other reason, or names no AC id, the finding stays `trace` and the command ends as `failed`.
 - A local run can differ from the pipeline in one case: when your own, not committed `.work/STATE.md` has a `question` row for a vague AC, the local command has no finding for it (`passed`), and the pipeline says `needs-human`. A STATE.md that somebody committed is ignored everywhere.
 - When no test file changed, there is nothing to run: the rules are checked and the result says `run: null`. Run your full suite in its own pipeline step.
 - First install: the base branch has no kit yet, so the command ends with exit 2. A person puts the kit on the base branch before the check becomes required.
@@ -142,12 +142,15 @@ What the command does:
 - The Azure DevOps variable names (`System.PullRequest.targetBranchName`, `System.PullRequest.TargetBranch`, `Build.Reason`, `Agent.TempDirectory`, `TF_BUILD`) come from the documentation. On 17.12 the step ran in 4 pull request builds on a local Azure DevOps Server and `System.PullRequest.targetBranchName` worked there. Azure DevOps Services (the cloud version) was not run.
 
 ## Review round 2 (17.12)
-A second review found 18 gaps and 4 false alarms. All 22 are closed, each with a self-test that was red first. Self-test now: 126 tests.
+A second review found 18 gaps and 4 false alarms. All 22 are closed, each with a self-test that was red first. Self-test then: 126 tests.
 - **CI verdict:** the list of approved ids is read from the base branch as it is now, so an approval that a person took back no longer counts (R01). Only a line that holds just the id counts, not an id in a comment or a sentence (R02). A committed `.work/STATE.md` is ignored (R03). Every repeated start must have passed tests of its own (R04). A ref given with `--base` is used exactly as written; only the Azure DevOps target name is translated to `origin/...` (R25).
 - **Expected results:** an assertion is compared as a whole statement, also over several lines; other line breaks or indentation are fine (R15). A changed cell or a deleted row of an `Examples` table that a `Then` step uses counts (R20). A changed `And` after a `Then` is found when the file name has a space (R23). Java step definitions are judged too, and a change in them runs the whole suite (R27).
 - **Reading of tests and stories:** `@known-defect` above `Feature:` counts for every scenario (R05). A longer tag such as `@AC-CART-1-1-draft` does not cover `AC-CART-1-1` (R06). Text in a Doc String is not a step (R07). A list number is not a measurable value (R08), and text below an AC heading belongs to that AC (R24). Status-only also knows JUnit `assertEquals` (R14). An assertion in `@AfterAll` proves nothing about the test above it (R19).
 - **Retries:** `should(n => ...)` is a retry block too (R10), and a write added to an old retry is found (R11).
 - **False alarms removed:** a comment that names a vague AC (R09), a reader such as `savedCount()` (R12), `@Tag` and `@Test` on one line (R13), a data loop whose `catch` always throws again (R28).
+
+## Round 3 (18.12)
+Four changes, each with a self-test that was red first (`round 3, T1` to `T4`). Self-test now: 131 tests. **Tool helper files:** `"toolFiles": [ globs ]` in `kit.config.json` (default empty) lists files that a tool writes for itself (for example `.github/agents/ao-*.agent.md`, `.github/hooks/ao.json`, `.github/hooks/.gitignore`). `hidden-work` does not report a listed path, a `.git/info/exclude` line that hides only listed paths (or is exactly a listed pattern), or a listed ignore file that hides only listed paths; anything else stays reported. The config is protected and CI reads it from the base, so the key counts only after a person put it on the base branch. **Vague AC with a trace script:** when the trace fails only because of ACs that the kit reads as vague and untested, the finding is `ac-coverage` with the same message and fields as in the other stacks (CI: `needs-human`; session: a `question` row lets it wait); a clear AC with no test is still `trace`. **Gherkin:** tags above `Rule:` (AC, type, `@known-defect` with its annotation) count for the scenarios of that rule only. **Cypress:** `.and(callback)` is a retry block like `.should(callback)` for `retry-exact`.
 
 ## Recommended settings (VS Code, company policy permitting; not tested in the lab)
 - `chat.agent.maxRequests`: raise from 25 (for example 60) so the agent can finish the check loop.
@@ -159,7 +162,7 @@ A second review found 18 gaps and 4 false alarms. All 22 are closed, each with a
 ### Rule `retry-exact` (17.12)
 Found in a real run: asked for an exact count, the agent wrapped "create a record, then compare" in a retry, so a later try could hide a wrong count, and the gate passed it. Now rejected in all stacks: a retry block (`expect.poll`, `toPass`, Awaitility `until` / `untilAsserted`, a Cypress `should` callback, a `retry...` / `eventually...` helper) that also changes data, and a loop that acts and asserts inside `try/catch`. Still fine: a poll that only reads, auto-waiting checks, a data-driven loop. Turn off with `"retryExact": false`. Limit: data changes are recognised by method name (create, post, put, patch, delete, remove, insert, save, submit, send, `cy.request`).
 
-`node --test kit/tests/kit.test.mjs` builds small temp repos and checks that each rule fires and that a clean change passes (126 tests).
+`node --test kit/tests/kit.test.mjs` builds small temp repos and checks that each rule fires and that a clean change passes (131 tests).
 
 See `LAB-RESULTS.md` for every run with numbers.
 

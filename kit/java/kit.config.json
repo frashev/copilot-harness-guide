@@ -14,6 +14,7 @@
     "^src/test/java/.+/tests?/.+(Test|IT)\\.java$",
     "^src/test/resources/features/.+\\.feature$"
   ],
+  "toolFiles": [],
   "protected": [
     "stories/",
     "scripts/kit/",

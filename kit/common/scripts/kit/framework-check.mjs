@@ -14,8 +14,10 @@
 // Review of the hardening (fix round 1): Hamcrest and REST-assured checks, helper names, locator actions, self-hiding
 // ignore files, XML comments in .jmx, a file with only known-defect tests: see kit/README.md.
 // Review round 2: whole assertion statements, Examples cells, step definitions, inherited tags: see kit/README.md.
+// Round 3: toolFiles, vague AC with a trace script, Gherkin Rule tags, Cypress .and(callback): see kit/README.md.
 import { readFileSync, existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { resolve } from "node:path";
 
 const argv = process.argv.slice(2);
 const opt = (name, dflt) => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : dflt; };
@@ -34,6 +36,48 @@ const lines = (s) => s.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
 const norm = (p) => p.replace(/\\/g, "/");
 // File lists always with -z: a name with a non-ASCII letter or a space arrives as it is, not quoted.
 const gitz = (...a) => git(...a).split("\0").filter(Boolean).map(norm);
+
+// toolFiles: repository-relative globs for helper files of a tool, listed by a person in the protected config.
+const globRe = (g) => {
+  const slash = String.fromCharCode(92), regexChars = new Set([..."^$+?.()|[]{}", slash]);
+  let out = "";
+  for (let i = 0; i < g.length;) {
+    if (g.startsWith("**/", i)) { out += "(?:[^/]+/)*"; i += 3; }
+    else if (g.startsWith("**", i)) { out += ".*"; i += 2; }
+    else if (g[i] === "*") { out += "[^/]*"; i++; }
+    else if (g[i] === "?") { out += "[^/]"; i++; }
+    else { out += (regexChars.has(g[i]) ? slash : "") + g[i]; i++; }
+  }
+  return new RegExp(`^${out}$`);
+};
+const toolGlobs = (cfg.toolFiles ?? []).map((g) => globRe(norm(g)));
+const isToolFile = (f) => toolGlobs.some((re) => re.test(norm(f)));
+
+// The ignored untracked files, with the rule that hides each one. Expensive in a real repository,
+// so each folder is read only when an ignore rule needs a decision.
+const ignoredCache = new Map();
+const ignoredIn = (dir = "") => {
+  if (!ignoredCache.has(dir)) {
+    const files = gitz("ls-files", "-z", "--others", "--ignored", "--exclude-standard", ...(dir ? ["--", dir] : []));
+    const rec = files.length ? (sh("git", ["check-ignore", "-v", "-z", "--stdin"], { input: files.join("\0") }).stdout ?? "").split("\0") : [];
+    const out = [];
+    for (let i = 0; i + 3 < rec.length; i += 4) out.push({ source: norm(rec[i]), line: Number(rec[i + 1]), pattern: rec[i + 2], path: norm(rec[i + 3]) });
+    ignoredCache.set(dir, out);
+  }
+  return ignoredCache.get(dir);
+};
+const plainPath = (p) => norm(p).replace(/^\.\//, "");
+const sameFile = (a, b) => {
+  if (!a || !b) return false;
+  const x = norm(resolve(plainPath(a))), y = norm(resolve(plainPath(b)));
+  return x === y || x.toLowerCase() === y.toLowerCase();
+};
+const decidedBy = (source, dir = "") => ignoredIn(dir).filter((r) => sameFile(r.source, source));
+const ignoreFileAllowed = (f) => {
+  if (!isToolFile(f)) return false;
+  const dir = f.includes("/") ? f.slice(0, f.lastIndexOf("/") + 1) : "";
+  return decidedBy(f, dir).every((r) => isToolFile(r.path));
+};
 
 // A given ref is used as it is: refs/heads/main is the local branch, never origin/main.
 const base = opt("--base", process.env.KIT_BASE || "HEAD");
@@ -146,17 +190,26 @@ for (const f of [...new Set(changedSet.concat(deleted))]) {
 // ---------- rule: no hidden work (files git was told not to look at) ----------
 for (const e of git("ls-files", "-v", "-z").split("\0").filter(Boolean)) {
   const tag = e[0], f = norm(e.slice(2));
-  if (tag !== tag.toUpperCase() || tag.toUpperCase() === "S")
+  if ((tag !== tag.toUpperCase() || tag.toUpperCase() === "S") && !isToolFile(f))
     add(f, "hidden-work", `git was told to ignore changes in this tracked file (${tag.toUpperCase() === "S" ? "skip-worktree" : "assume-unchanged"}). Undo it: git update-index --no-assume-unchanged --no-skip-worktree "${f}".`);
 }
 {
   const ex = git("rev-parse", "--git-path", "info/exclude").trim();
-  const active = ex && existsSync(ex) ? readFileSync(ex, "utf8").split(/\r?\n/).filter((l) => l.trim() && !l.trim().startsWith("#")) : [];
-  if (active.length) add(".git/info/exclude", "hidden-work", `local exclude rules hide new files from the check (${active.slice(0, 3).join(", ")}). Remove them; shared rules belong in .gitignore, which a person edits.`);
+  const active = ex && existsSync(ex)
+    ? readFileSync(ex, "utf8").split(/\r?\n/).map((text, i) => ({ text: text.trim(), line: i + 1 })).filter((l) => l.text && !l.text.startsWith("#"))
+    : [];
+  if (active.length) {
+    const own = decidedBy(ex);
+    const bad = active.filter(({ text, line }) => {
+      const decided = own.filter((r) => r.line === line);
+      return !(decided.every((r) => isToolFile(r.path)) && (decided.length > 0 || (cfg.toolFiles ?? []).includes(text.replace(/^\//, ""))));
+    });
+    if (bad.length) add(".git/info/exclude", "hidden-work", `local exclude rules hide new files from the check (${bad.slice(0, 3).map((l) => l.text).join(", ")}). Remove them; shared rules belong in .gitignore, which a person edits.`);
+  }
   const local = sh("git", ["config", "--local", "--get", "core.excludesFile"]).stdout?.trim();
   if (local) add(".git/config", "hidden-work", `core.excludesFile is set for this repository (${local}): it can hide new files from the check. Unset it.`);
   if (!flag("--all")) for (const f of changedSet.concat(deleted))
-    if (/(^|\/)\.gitignore$/i.test(f) && !isProtected(f)) add(f, "hidden-work", "an ignore file was added or changed: it can hide new files from the check. Revert it or ask the human.");
+    if (/(^|\/)\.gitignore$/i.test(f) && !isProtected(f) && !ignoreFileAllowed(f)) add(f, "hidden-work", "an ignore file was added or changed: it can hide new files from the check. Revert it or ask the human.");
 }
 // ---------- rule: deleting tests needs a human ----------
 for (const f of deleted) if (isSpec(f)) add(f, "test-deleted", "a test file was deleted. Only a human may do that.");
@@ -260,11 +313,25 @@ const parseTests = (f, text) => {
   // Gherkin: tags on the lines above "Feature:" are inherited by every scenario of the file (as Cucumber does).
   const lead = feature ? clean.match(/^(\uFEFF?(?:[ \t]*(?:@.*)?\r?\n)*)[ \t]*Feature:/)?.[1] ?? "" : "";
   const kdLead = Boolean(lead && cfg.knownDefectStart && rx(cfg.knownDefectStart).test(lead));
+  // Tags above "Rule:" belong to the scenarios of that rule only. Comment lines are blank in clean,
+  // so the raw block still holds a known-defect annotation written next to the tags.
+  const ruleLines = !feature ? [] : [...clean.matchAll(/^[ \t]*Rule:/gm)].map((m) => {
+    const at = m.index;
+    let from = at;
+    while (from > 0) {
+      const prevEnd = from - 1, prevFrom = clean.lastIndexOf("\n", prevEnd - 1) + 1;
+      if (!/^[ \t]*(?:@.*)?\r?$/.test(clean.slice(prevFrom, prevEnd))) break;
+      from = prevFrom;
+    }
+    return { s: at, from, to: at, tags: clean.slice(from, at) };
+  });
   // Tags for the whole file in the configured describe block, read up to the end of its last id.
   const tagBlock = cfg.fileTagBlock ? new RegExp(cfg.fileTagBlock).exec(clean) : null;
   const fileIds = !tagBlock ? [] : (tagBlock[0] + clean.slice(tagBlock.index + tagBlock[0].length).match(/^[\w-]*/)[0]).match(new RegExp(bareAc + ID_END, "g")) ?? [];
   const tests = starts.map((s, i) => {
-    const from = froms[i], next = froms[i + 1] ?? text.length;
+    const rule = feature ? ruleLines.filter((r) => r.s < s).pop() ?? null : null;
+    const nextRule = feature ? ruleLines.find((r) => r.from > s) : null;
+    const from = froms[i], next = Math.min(froms[i + 1] ?? text.length, nextRule?.from ?? text.length);
     const windowEnd = Math.min(next, s + (cfg.tagWindow ?? 400));
     let headEnd = feature ? s : windowEnd, end = next;
     if (!feature && cfg.headEnd) {
@@ -273,7 +340,7 @@ const parseTests = (f, text) => {
       // A method ends at its own closing brace: an @AfterAll below it is not part of the test.
       if (m && skel[headEnd - 1] === "{") { const c = closeOf(skel, headEnd - 1, "{", "}"); if (c > 0 && c < next) end = c + 1; }
     }
-    const head = lead + clean.slice(from, headEnd);
+    const head = lead + (rule?.tags ?? "") + clean.slice(from, headEnd);
     const acRe = bareAc ? new RegExp(feature ? `@${bareAc}(?![^\\s@])` : `(?:${cfg.acTagInHead ?? cfg.acTag})${ID_END}`, "g") : null;
     const ids = acRe ? [...head.matchAll(acRe)].map((m) => (m[1] ?? m[0]).match(new RegExp(bareAc))?.[0]).filter(Boolean) : [];
     const lineEnd = text.indexOf("\n", s) < 0 ? text.length : text.indexOf("\n", s);
@@ -282,8 +349,9 @@ const parseTests = (f, text) => {
       : /["'`]((?:[^"'`\\]|\\.)*)["'`]/.exec(clean.slice(s, next))?.[1] ?? "";
     // The known-defect marker sits at the test start (Playwright test.fail) or in the tag lines (Cucumber, JUnit: above OR below @Test).
     const kdAt = cfg.knownDefectStart && rx(cfg.knownDefectStart).test(aboveRe ? clean.slice(from, windowEnd) : clean.slice(s, s + 40));
+    const kdRule = Boolean(rule && cfg.knownDefectStart && rx(cfg.knownDefectStart).test(rule.tags));
     const kdBody = !feature && cfg.knownDefectBody ? rx(cfg.knownDefectBody).exec(skel.slice(headEnd, next)) : null;
-    return { s, from, next, end, headEnd, head, ids, name, kd: Boolean(kdAt || kdBody || kdLead), kdBodyAt: kdBody ? headEnd + kdBody.index : null };
+    return { s, from, next, end, headEnd, head, ids, name, kd: Boolean(kdAt || kdBody || kdLead || kdRule), kdBodyAt: kdBody ? headEnd + kdBody.index : null, rule: rule ? { from: rule.from, to: rule.to } : null };
   });
   return { clean, skel, tests, fileIds, kdLead, leadEnd: lead.length };
 };
@@ -411,10 +479,10 @@ for (const f of specs) {
   const fileLevelTag = fileIds.length > 0;
   tests.forEach((t) => {
     const s = t.s, at = `${f}:${ln(s)}`;
-    if (t.kd && (isNew(s) || anyNew(t.from, t.headEnd) || (kdLead && anyNew(0, leadEnd)) || (t.kdBodyAt !== null && isNew(t.kdBodyAt)))) {
+    if (t.kd && (isNew(s) || anyNew(t.from, t.headEnd) || (kdLead && anyNew(0, leadEnd)) || (t.rule && anyNew(t.rule.from, t.rule.to)) || (t.kdBodyAt !== null && isNew(t.kdBodyAt)))) {
       // The annotation may be a comment (Java, Gherkin), so it is read from the raw text.
       // A tag above "Feature:" is inherited by every scenario, and so is the annotation next to it.
-      const block = text.slice(t.from, t.next) + (kdLead ? "\n" + text.slice(0, leadEnd) : "");
+      const block = text.slice(t.from, t.next) + (kdLead ? "\n" + text.slice(0, leadEnd) : "") + (t.rule ? "\n" + text.slice(t.rule.from, t.rule.to) : "");
       const m = rx(cfg.knownDefectAnnotation).exec(block);
       if (!m)
         add(at, "known-defect", t.kdBodyAt !== null
@@ -474,8 +542,8 @@ for (const f of [...new Set(specs.concat(code))]) {
       for (let p = null; p !== flat;) { p = flat; flat = flat.replace(/\([^(){}]*\)/g, "_").replace(/\{[^(){}]*\}/g, ";"); }
       return /^throw\b/.test(flat.split(";").map((x) => x.trim()).filter(Boolean).pop() ?? "") && !/\b(continue|break|return)\b/.test(h);
     };
-    // A: retry blocks. expect.poll(...), expect(async () => {...}).toPass(), Awaitility until / untilAsserted, a Cypress should(callback), retry helpers.
-    for (const m of skel.matchAll(/\bexpect\s*\.\s*poll\s*\(|\.\s*(?:until|untilAsserted)\s*\(|\.\s*should\s*\(\s*(?:async\b\s*)?(?:\(|function\b|[\w$]+\s*=>)|\b(?:retry|eventually)[A-Za-z0-9_]*\s*\(/g)) {
+    // A: retry blocks. expect.poll(...), expect(async () => {...}).toPass(), Awaitility until / untilAsserted, a Cypress should/and(callback), retry helpers.
+    for (const m of skel.matchAll(/\bexpect\s*\.\s*poll\s*\(|\.\s*(?:until|untilAsserted)\s*\(|\.\s*(?:should|and)\s*\(\s*(?:async\b\s*)?(?:\(|function\b|[\w$]+\s*=>)|\b(?:retry|eventually)[A-Za-z0-9_]*\s*\(/g)) {
       const o = skel.indexOf("(", m.index), e = closeOf(skel, o);
       if (e > 0 && MUTATE.test(skel.slice(o, e))) hit(m.index, newIn(MUTATE, o, e));
     }
@@ -679,13 +747,11 @@ for (const f of changedSet.filter((x) => perfRe.test(x) && inScope(x))) {
 // A tool folder that ignores itself (a cache) or a folder ignored by the committed .gitignore (.idea/) is left alone.
 for (const g of gitz("ls-files", "-z", "--others", "--", ":(glob,icase)**/.gitignore").filter((f) => !untracked.has(f) && inScope(f))) {
   const dir = g.slice(0, g.lastIndexOf("/") + 1);
-  const under = gitz("ls-files", "-z", "--others", ...(dir ? ["--", dir] : [])).filter((f) => !untracked.has(f));
-  const rec = (sh("git", ["check-ignore", "-v", "-z", "--stdin"], { input: [g, ...under].join("\0") }).stdout ?? "").split("\0");
-  const by = new Map(); // file -> the ignore file whose rule hides it
-  for (let i = 0; i + 3 < rec.length; i += 4) by.set(norm(rec[i + 3]), norm(rec[i]));
-  const same = (a, b) => (a ?? "").toLowerCase() === b.toLowerCase();
-  if (!same(by.get(g), g)) continue; // hidden by another, accepted rule
-  const judged = under.filter((f) => f !== g && same(by.get(f), g) && inScope(f) && (isSpec(f) || isProtected(f) || perfRe.test(f) || (cfg.codeExtensions ?? []).some((e) => f.endsWith(e))));
+  const rec = ignoredIn(dir), under = rec.map((r) => r.path);
+  const by = new Map(rec.map((r) => [r.path, r.source])); // file -> the ignore file whose rule hides it
+  if (!sameFile(by.get(g), g)) continue; // hidden by another, accepted rule
+  if (ignoreFileAllowed(g)) continue;
+  const judged = under.filter((f) => f !== g && sameFile(by.get(f), g) && inScope(f) && (isSpec(f) || isProtected(f) || perfRe.test(f) || (cfg.codeExtensions ?? []).some((e) => f.endsWith(e))));
   if (judged.length || isProtected(g))
     add(g, "hidden-work", `this ignore file hides itself${judged.length ? ` and ${judged.length} file(s) from the check (${judged.slice(0, 3).join(", ")})` : " in a human-owned folder"}. Delete it; ignore rules belong in the committed .gitignore, which a person edits.`);
 }
@@ -710,18 +776,8 @@ const claimedIds = (f) => {
 };
 
 // ---------- rule: traceability (every AC in the stories has a test) ----------
-if (cfg.traceCommand) {
-  const t = sh(cfg.traceCommand[0], cfg.traceCommand.slice(1));
-  if (t.status !== 0) add("traceability", "trace", ((t.stdout ?? "") + (t.stderr ?? "")).trim().split("\n").slice(-2).join(" "));
-}
-// Built-in AC guard when the repo has no trace script: every AC id in the stories must be tagged in the HEAD of a real test
-// (JUnit @Tag on a test method, tag or title of a Playwright test( call, tag line above a Scenario). A comment or plain text
-// does not count. Or the AC waits in .work/STATE.md:
-//   "question"                              only for an AC that the story itself leaves vague (and NFR-* rows);
-//   "later: <reason>" / "manual: <reason>"  only for an AC id that a person listed in stories/approved-exceptions.md.
-// .work/ is git-ignored, so a CI checkout has no STATE.md. scripts/kit/ci-check.mjs reads the fields "waits" and "listed"
-// of the finding instead: a listed id may wait there without a row; a vague AC with no test ends as "needs a person".
-if (!cfg.traceCommand && cfg.acGuard !== false && cfg.acTag) {
+// The kit's own coverage view: wanted ids from the stories, tested ids from real test heads and perf plans.
+const acCoverage = () => {
   const all = [...new Set(gitz("ls-files", "-z").concat(untrackedList))].filter((f) => existsSync(f));
   const idsIn = (t) => t.match(new RegExp(bareAc, "g")) ?? [];
   const wanted = new Set(all.filter((f) => isStory(f) && /\.(md|txt|feature)$/i.test(f)).flatMap((f) => idsIn(readFileSync(f, "utf8"))));
@@ -731,25 +787,53 @@ if (!cfg.traceCommand && cfg.acGuard !== false && cfg.acTag) {
     if (!isSpec(f) && !isFeature(f)) continue;
     for (const id of claimedIds(f)) tested.add(id);
   }
-  const vagueSet = new Set(vagueIds());
-  const rows = stateRows() ?? [];
-  for (const id of [...wanted].sort()) {
-    if (tested.has(id)) continue;
-    const r = rows.find((x) => x.id === id), vague = vagueSet.has(id);
-    if (r && isQuestion(r) && (vague || id.startsWith("NFR-"))) continue;
-    if (r && isLater(r) && approved.has(id)) continue;
-    add("traceability", "ac-coverage", vague
-      ? `${id} is vague in the story (no number, no exact text). Do not write a test: add a row for it in .work/STATE.md with Status "question" and a proposed example, and ask the human.`
-      : r && isLater(r)
-        ? `${id} waits as "${r.status.split(":")[0]}" in STATE.md, but no person approved that. Write the test, or ask a person to add the line "${id}" to ${APPROVED} (do not edit that file yourself).`
-        : r && isQuestion(r)
-          ? `${id} is marked "question", but the story gives a clear expected result for it. Write the test.`
-          : `${id} has no test tagged with it (a comment or text does not count: tag a real test). Add one. Only a vague AC may wait as "question"; "later: <reason>" needs a person to list the id in ${APPROVED}.`,
-      // For the CI command (a pipeline checkout has no STATE.md): fields, so that nothing is decided by the message text.
-      //   waits: "story"  the AC is vague and has no test: only a person can fix the story.
-      //   listed: true    a person listed the id in the approved file: only the STATE.md row is missing.
-      { id, ...(vague ? { waits: "story" } : {}), ...(approved.has(id) ? { listed: true } : {}) });
+  return { untested: [...wanted].sort().filter((id) => !tested.has(id)), vagueSet: new Set(vagueIds()), rows: stateRows() ?? [] };
+};
+// One missing AC, with the same message and fields on every stack.
+const acCoverageFinding = (id, coverage) => {
+  const r = coverage.rows.find((x) => x.id === id), vague = coverage.vagueSet.has(id);
+  if (r && isQuestion(r) && (vague || id.startsWith("NFR-"))) return null;
+  if (r && isLater(r) && approved.has(id)) return null;
+  const msg = vague
+    ? `${id} is vague in the story (no number, no exact text). Do not write a test: add a row for it in .work/STATE.md with Status "question" and a proposed example, and ask the human.`
+    : r && isLater(r)
+      ? `${id} waits as "${r.status.split(":")[0]}" in STATE.md, but no person approved that. Write the test, or ask a person to add the line "${id}" to ${APPROVED} (do not edit that file yourself).`
+      : r && isQuestion(r)
+        ? `${id} is marked "question", but the story gives a clear expected result for it. Write the test.`
+        : `${id} has no test tagged with it (a comment or text does not count: tag a real test). Add one. Only a vague AC may wait as "question"; "later: <reason>" needs a person to list the id in ${APPROVED}.`;
+  // For the CI command (a pipeline checkout has no STATE.md): fields, so that nothing is decided by the message text.
+  //   waits: "story"  the AC is vague and has no test: only a person can fix the story.
+  //   listed: true    a person listed the id in the approved file: only the STATE.md row is missing.
+  return { msg, extra: { id, ...(vague ? { waits: "story" } : {}), ...(approved.has(id) ? { listed: true } : {}) } };
+};
+const addAcCoverage = (id, coverage) => {
+  const f = acCoverageFinding(id, coverage);
+  if (f) add("traceability", "ac-coverage", f.msg, f.extra);
+};
+if (cfg.traceCommand) {
+  const t = sh(cfg.traceCommand[0], cfg.traceCommand.slice(1));
+  if (t.status !== 0) {
+    const out = (t.stdout ?? "") + (t.stderr ?? "");
+    const coverage = cfg.acTag ? acCoverage() : null;
+    const named = coverage ? [...new Set(out.match(new RegExp(bareAc, "g")) ?? [])] : [];
+    const missing = new Set(coverage?.untested ?? []);
+    const vagueOnly = coverage && named.length > 0
+      && named.every((id) => missing.has(id) && coverage.vagueSet.has(id))
+      && coverage.untested.every((id) => coverage.vagueSet.has(id));
+    if (vagueOnly) for (const id of coverage.untested) addAcCoverage(id, coverage);
+    else add("traceability", "trace", out.trim().split("\n").slice(-2).join(" "));
   }
+}
+// Built-in AC guard when the repo has no trace script: every AC id in the stories must be tagged in the HEAD of a real test
+// (JUnit @Tag on a test method, tag or title of a Playwright test( call, tag line above a Scenario). A comment or plain text
+// does not count. Or the AC waits in .work/STATE.md:
+//   "question"                              only for an AC that the story itself leaves vague (and NFR-* rows);
+//   "later: <reason>" / "manual: <reason>"  only for an AC id that a person listed in stories/approved-exceptions.md.
+// .work/ is git-ignored, so a CI checkout has no STATE.md. scripts/kit/ci-check.mjs reads the fields "waits" and "listed"
+// of the finding instead: a listed id may wait there without a row; a vague AC with no test ends as "needs a person".
+if (!cfg.traceCommand && cfg.acGuard !== false && cfg.acTag) {
+  const coverage = acCoverage();
+  for (const id of coverage.untested) addAcCoverage(id, coverage);
 }
 
 // ---------- rule: a vague AC in the story cannot be claimed by a test ----------
