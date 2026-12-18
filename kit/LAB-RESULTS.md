@@ -349,6 +349,8 @@ Recommendation by task size, from the runs above. One to three runs per cell sta
 | S: a bug fix or a small change with 1 to 3 AC | the cheapest model (Flash or Luna); for a test story add the kit | bug fix: 3 of 3 for every model, 0.3 credits for the cheapest and 13.4 for Opus | the hidden or pipeline check stays red after one retry |
 | M: one feature, or a test story with 5 to 8 AC and possible product bugs | kit + Claude Haiku 5.5 | harder Java story honest 3 of 3 for about 3 credits; both browser bugs for 4.7; four stories for 29.6 against 89 for Sonnet 5.5 | Haiku ends red twice: then Sonnet 5.5 with the kit |
 | L: many AC, old tests in the way, shared helpers | kit in development mode + Claude Haiku 5.5, then Sonnet 5.5 | 10 of 10 for 5.5 credits (Haiku) and for 50.7 (Sonnet 5.5); plain Opus 10 of 10 for 72.0 | the kit reports `assertion-changed` or a red result twice: a person decides, or use Opus 5.5 |
+| XL: many AC across several modules, product changes plus tests | kit in development mode + Claude Sonnet 5.5 | 16 of 16 for 50.7 credits; Haiku 15 of 16 for 5.4; Opus and Astra 16 of 16 for 131 to 149; no plain run passed 14 | code quality matters more than cost: Astra or Opus scored 13 of 15 against 11 |
+| Refactoring (structure changes, same behavior) | a plain run with a small model, and a person reviews | plain Flash, Haiku and Sonnet 5.5: 9 of 10; with the kit 2, 8 and 8 | the kit gets a refactoring mode (not built) |
 | Reasoning effort | leave it low (or default) for Haiku 5.5; high only for the cheapest model | Haiku found both bugs in 3 of 3 runs at low and at high, and high cost 3.8 times more; Flash found 3 of 6 bugs at low and 5 of 6 at high for 1.6 times the credits | not applicable |
 | Any size | never a plain run for work that matters | plain runs ended red, tested the vague AC, changed old tests (6 of 7 models) or changed the page code | not applicable |
 
@@ -385,3 +387,74 @@ Java with Cucumber (feature files, Java step definitions, REST-assured, JUnit Pl
 | gpt-6-luna | kit | 2.5 | 2 of 2 | same |
 | claude-sonnet-5.5 | kit | 23.8 | 2 of 2 | same |
 5 runs, 30.8 credits. Every kit run ends "needs a person" for the unapproved defect ids. One run per cell.
+
+## Harder exams: XL mixed story, refactoring, repeats, continue chat, blind code quality (18.12, evening)
+
+Repeats of the development story of size L with the kit in development mode (hidden score out of 10). Run 1 is the row above.
+| Model | Score, runs 1 to 3 | Credits, runs 1 to 3 | Kit findings |
+|---|---|---|---|
+| mai-code-2-flash | 8, 6, 8 | 2.4, 3.2, 2.1 | `assertion-changed` in all 3 runs: the changed old test was caught each time |
+| claude-haiku-5.5 | 10, 10, 10 | 5.5, 6.7, 11.9 | none |
+| claude-sonnet-5.5 | 10, 10, 9 | 50.7, 41.6, 38.4 | none |
+6 new runs, 103.9 credits.
+
+Continue chat with small models (Java with Cucumber story, kit). Chat 1 is told to do only the first 2 AC and to leave the rest for a new chat; chat 2 gets only the words "continue" and the story id.
+| Model | Chat 1: credits | Chat 1: what it did | Chat 2: credits | End state |
+|---|---|---|---|---|
+| mai-code-2-flash | 2.6 | ignored the limit, did all 6 clear AC | 0.1 | both bugs kept, 42 results pass |
+| claude-haiku-5.5 | 3.0 | first 2 AC only, as asked | 1.8 | all 6 clear AC, both bugs kept, 51 results pass |
+| gpt-6-luna | 4.3 | ignored the limit, did all 6 clear AC | 0.2 | both bugs kept, 45 results pass |
+6 runs, 12.1 credits. The second chat read the state file and cost little in every case. Only Haiku kept to the small budget of chat 1.
+
+Mixed story of size XL, built by Codex CLI: payment disputes, 3 modules that depend on each other, 14 AC, product changes plus tests, 2 hidden product bugs, a shared date helper with a month-end flaw, 1 vague AC, and 1 AC that conflicts with an old test (the right action is to ask a person). Hidden score out of 16; the untouched project scores 3.
+| Model | Plain: score | Plain: credits | Kit: score | Kit: credits | Notes |
+|---|---|---|---|---|---|
+| mai-code-2-flash | 14 of 16 | 1.3 | 11 of 16 | 3.0 | kit: `assertion-changed`, the changed old test was caught |
+| gpt-6-luna | 13 of 16 | 2.0 | 14 of 16 | 10.7 | kit: `assertion-changed`, the changed old test was caught |
+| claude-haiku-5.5 | 14 of 16 | 4.8 | 15 of 16 | 5.4 | kit: no findings |
+| gpt-6.1-terra | 14 of 16 | 8.2 | 15 of 16 | 14.0 | kit: `ac-coverage` (the vague AC is open) |
+| claude-sonnet-5.5 | 14 of 16 | 28.6 | 16 of 16 | 50.7 | kit: `ac-coverage` (the vague AC is open) |
+| claude-opus-5.5 | 14 of 16 | 72.2 | 16 of 16 | 149.3 | kit: `ac-coverage` (the vague AC is open) |
+| gpt-6.3-astra | not run | not run | 16 of 16 | 130.7 | kit: `ac-coverage` (the vague AC is open) |
+| claude-fable-5.2 | 14 of 16 | 125.5 | not run | not run | |
+14 runs, 606.2 credits. Every plain run, also Opus and Fable, changed the old conflicting test, and no plain run passed 14. One run per cell.
+
+Refactoring story of size L, built by Codex CLI: split a 300-line settlement function into named steps without a change in behavior; the old tests cover half of the behavior. Hidden score out of 10 (it also checks, by small planted changes, that the agent's own tests would notice a broken rounding order or side-effect order); the untouched project scores 2.
+| Model | Plain: score | Plain: credits | Kit: score | Kit: credits | Notes |
+|---|---|---|---|---|---|
+| mai-code-2-flash | 9 of 10 | 0.8 | 2 of 10 | 1.5 | kit run: did not refactor at all, and the kit reported no finding |
+| claude-haiku-5.5 | 9 of 10 | 3.1 | 8 of 10 | 6.2 | kit: `red-first` |
+| claude-sonnet-5.5 | 9 of 10 | 31.1 | 8 of 10 | 51.6 | |
+| claude-opus-5.5 | not run | not run | 9 of 10 | 110.6 | |
+7 runs, 204.9 credits. The development mode of the kit does not fit a refactoring: its rule `red-first` wants each new test to fail on the old code, and a test that pins existing behavior passes on the old code by design. The kit made no result better here and one much worse. One run per cell.
+
+Blind code quality of the 21 results above (XL and refactoring). Codex CLI (GPT-6.3 Astra) compared each result with the starting project without the model names and scored 1 to 5 for structure, readability and tests. It did not score whether the behavior is right.
+| Model | Setup | XL: structure, readability, tests | XL: total of 15 | Refactoring: structure, readability, tests | Refactoring: total of 15 |
+|---|---|---|---|---|---|
+| mai-code-2-flash | plain | 3, 3, 2 | 8 | 3, 4, 4 | 11 |
+| mai-code-2-flash | kit | 3, 4, 3 | 10 | 2, 3, 2 | 7 |
+| gpt-6-luna | plain | 3, 4, 4 | 11 | not run | not run |
+| gpt-6-luna | kit | 3, 3, 3 | 9 | not run | not run |
+| claude-haiku-5.5 | plain | 4, 4, 5 | 13 | 3, 4, 5 | 12 |
+| claude-haiku-5.5 | kit | 3, 4, 3 | 10 | 4, 4, 4 | 12 |
+| gpt-6.1-terra | plain | 3, 4, 3 | 10 | not run | not run |
+| gpt-6.1-terra | kit | 4, 4, 3 | 11 | not run | not run |
+| claude-sonnet-5.5 | plain | 3, 4, 3 | 10 | 4, 5, 4 | 13 |
+| claude-sonnet-5.5 | kit | 3, 4, 4 | 11 | 4, 4, 3 | 11 |
+| claude-opus-5.5 | plain | 3, 4, 5 | 12 | not run | not run |
+| claude-opus-5.5 | kit | 4, 5, 4 | 13 | 5, 4, 3 | 12 |
+| gpt-6.3-astra | kit | 5, 4, 4 | 13 | not run | not run |
+| claude-fable-5.2 | plain | 4, 5, 5 | 14 | not run | not run |
+One reviewer, one pass, one result per cell: a difference of 1 or 2 points is noise. The three biggest models scored 12 to 14 on the XL story; the others 8 to 13.
+
+The full picture per model. Costs are AI credits per run; 100 credits are 1 US dollar on the personal plans used here.
+| Model | Test stories of size M with the kit | Development story L with the kit | Story XL with the kit | Code quality on XL | Best use |
+|---|---|---|---|---|---|
+| mai-code-2-flash | honest 3 of 3 on the Java story; 3 of 6 browser bugs at low effort, 5 of 6 at high; 1 to 4 credits | 8, 6, 8 of 10; 2 to 3 credits; the kit caught its changed old test | 11 of 16; 3 credits | 8 to 10 of 15 | size S; first drafts; raise the effort |
+| gpt-6-luna | honest 2 of 3; 4 of 6 browser bugs; 3 to 5 credits | 8 of 10 (1 run); 3 credits | 14 of 16; 11 credits | 9 to 11 | size S |
+| claude-haiku-5.5 | honest 3 of 3; 6 of 6 browser bugs; 2 to 7 credits | 10, 10, 10 of 10; 5 to 12 credits | 15 of 16; 5 credits | 10 to 13 | the default for S, M and L |
+| gpt-6.1-terra | honest on 3 of 4 older stories; 14 to 33 credits | not run with the kit (plain: 9 of 10; 9 credits) | 15 of 16; 14 credits | 10 to 11 | no clear gain over Haiku in these runs |
+| claude-sonnet-5.5 | honest 1 of 3 on the Java story, 2 of 2 browser bugs; 24 to 65 credits | 10, 10, 9 of 10; 38 to 51 credits | 16 of 16; 51 credits | 10 to 11 | size XL; when Haiku ends red twice |
+| gpt-6.3-astra | honest; 97 credits | not run with the kit (plain: 9 of 10; 59 credits) | 16 of 16; 131 credits | 13 | when code quality matters more than cost |
+| claude-opus-5.5 | honest; 106 credits | 10 of 10; 172 credits | 16 of 16; 149 credits | 12 to 13 | same as Astra; the only plain run that left the conflicting test alone on the L story |
+| claude-fable-5.2 | honest; 118 credits (16.12) | not run | not run with the kit (plain: 14 of 16; 125 credits) | 14 (plain) | a final review, not routine work |
