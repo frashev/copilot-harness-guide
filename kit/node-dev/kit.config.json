@@ -1,0 +1,27 @@
+{
+  "stack": "node-dev",
+  "development": { "productPaths": ["src/"] },
+  "protected": [
+    "src/", "app/", "stories/", "scripts/kit/", ".github/hooks/",
+    "kit.config.json", "azure-pipelines.yml", ".gitignore", "package.json", "package-lock.json"
+  ],
+  "codeExtensions": [".js", ".cjs", ".mjs"],
+  "specPattern": "^test/.*\\.test\\.[cm]?js$",
+  "allowedNewFiles": ["^test/"],
+  "testStart": "\\btest\\s*\\(\\s*[\"'`]",
+  "headEnd": "=>|\\bfunction\\b",
+  "acTag": "@AC-[A-Z]+-\\d+-\\d+",
+  "assertion": "\\bassert(?:\\.\\w+)*\\s*\\(",
+  "noAssert": { "checks": "\\bassert(?:\\.\\w+)+\\s*\\(" },
+  "forbiddenInSpecs": [
+    { "id": "skip", "re": "\\.(skip|todo)\\s*\\(", "why": "Run the test." },
+    { "id": "focus", "re": "\\.only\\s*\\(", "why": "Remove the test filter." }
+  ],
+  "testCommand": ["node", "--test", "--test-reporter=tap", "{specs}"],
+  "resultRegex": {
+    "passed": "# pass (\\d+)",
+    "failed": "# fail (\\d+)",
+    "skipped": "# skipped (\\d+)",
+    "flaky": "# todo (\\d+)"
+  }
+}

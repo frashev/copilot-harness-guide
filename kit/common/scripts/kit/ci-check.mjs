@@ -128,6 +128,7 @@ cleanTmp();
 let res = null; try { res = JSON.parse(r.stdout); } catch { /* finding below */ }
 const findings = Array.isArray(res?.findings) ? res.findings.slice() : [];
 const run = res?.run ?? null, specs = Array.isArray(res?.changedSpecs) ? res.changedSpecs : [];
+if (run?.repeat) repeat = run.repeat;
 const addFinding = (rule, msg) => findings.push({ file: "ci-check", rule, msg });
 if (!res) addFinding("check-error", `the check gave no result (exit ${r.status}): ${(r.stderr || r.stdout || "").trim().slice(-400)}`);
 else if (r.status !== 0 && !findings.length) addFinding("check-error", `the check ended with exit ${r.status} and no findings.`);

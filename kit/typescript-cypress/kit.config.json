@@ -15,6 +15,7 @@
     "^cypress/fixtures/.+\\.json$",
     "^perf/[a-z0-9-]+\\.jmx$"
   ],
+  "toolFiles": [],
   "protected": [
     "stories/",
     "scripts/kit/",

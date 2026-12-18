@@ -11,6 +11,7 @@
     "^features/[a-z0-9-]+/[a-z0-9-]+\\.client\\.ts$",
     "^shared/[a-z0-9-]+\\.ts$"
   ],
+  "toolFiles": [],
   "protected": [
     "stories/",
     "scripts/kit/",

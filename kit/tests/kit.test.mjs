@@ -2360,3 +2360,249 @@ test("review round 2, R28 (false alarm): a data loop whose catch always throws a
   for (const h of ["throw new AssertionError(sku, e);", "log.info(sku);\n                throw e;"]) assert.deepEqual(one(h), [], h);
   for (const h of ["log.info(sku);", "if (last) throw e;", "if (!last) continue;\n                throw e;", "if (!last) { log.info(sku); } else throw e;"]) assert.deepEqual(one(h), ["retry-exact"], h);
 });
+
+// ---------- Round 3: tool helper files, vague AC with a trace script, Gherkin Rule tags, Cypress .and(callback) ----------
+// An orchestrator tool writes its own helper files and hides them: a local exclude rule for its agent files,
+// a hook file and a .gitignore beside it that hides both. A person lists them in kit.config.json "toolFiles".
+const AO_AGENT = ".github/agents/ao-planner.agent.md", AO_HOOK = ".github/hooks/ao.json", AO_IGNORE = ".github/hooks/.gitignore";
+const AO_FILES = [".github/agents/ao-*.agent.md", AO_HOOK, AO_IGNORE];
+const setExclude = (d, rulesText) => { mkdirSync(path.join(d, ".git", "info"), { recursive: true }); writeFileSync(path.join(d, ".git", "info", "exclude"), "# local rules\n" + rulesText); };
+const aoTool = (p) => { setExclude(p.d, "/.github/agents/ao-*.agent.md\n"); p.w(AO_AGENT, "---\nname: ao-planner\n---\n"); p.w(AO_HOOK, "{}\n"); p.w(AO_IGNORE, "ao.json\n.gitignore\n"); };
+const setToolFiles = (p, list) => { const cfg = JSON.parse(readFileSync(path.join(p.d, "kit.config.json"), "utf8")); cfg.toolFiles = list; p.w("kit.config.json", JSON.stringify(cfg, null, 2)); };
+const hiddenWork = (r) => r.findings.filter((f) => f.rule === "hidden-work").map((f) => f.file).sort();
+
+test("round 3, T1: helper files of a tool that a person listed in toolFiles are not hidden work; a rule that hides anything else is still reported", () => {
+  const p = repo();
+  for (const stack of ["java", "typescript-playwright", "typescript-cypress"])
+    assert.deepEqual(JSON.parse(readFileSync(path.join(kit, stack, "kit.config.json"), "utf8")).toolFiles, [], `${stack}: toolFiles is in the config and empty by default`);
+  aoTool(p);
+  let r = check(p.d);
+  assert.deepEqual(hiddenWork(r), [".git/info/exclude", AO_IGNORE], "without the list it is hidden work: " + JSON.stringify(r.findings));
+  setToolFiles(p, AO_FILES); commit(p.d, "a person lists the tool files");
+  r = check(p.d);
+  assert.deepEqual(r.findings, []);
+  // an exclude rule that is exactly a listed pattern is fine before the tool wrote any file
+  rmSync(path.join(p.d, AO_AGENT));
+  assert.deepEqual(check(p.d).findings, []);
+  p.w(AO_AGENT, "---\nname: ao-planner\n---\n");
+  // an exclude rule that also hides a file outside the list
+  setExclude(p.d, "/.github/agents/*.agent.md\n"); p.w(".github/agents/helper.agent.md", "---\nname: helper\n---\n");
+  r = check(p.d);
+  assert.deepEqual(hiddenWork(r), [".git/info/exclude"], JSON.stringify(r.findings));
+  rmSync(path.join(p.d, ".github/agents/helper.agent.md"));
+  // a second exclude rule that hides a spec, and one that hides nothing yet and is not a listed pattern
+  setExclude(p.d, "/.github/agents/ao-*.agent.md\n/features/booking/hidden.api.spec.ts\n"); p.w("features/booking/hidden.api.spec.ts", SPEC);
+  assert.deepEqual(hiddenWork(check(p.d)), [".git/info/exclude"]);
+  rmSync(path.join(p.d, "features/booking/hidden.api.spec.ts"));
+  setExclude(p.d, "/.github/agents/ao-*.agent.md\n/features/later/\n");
+  assert.deepEqual(hiddenWork(check(p.d)), [".git/info/exclude"]);
+  setExclude(p.d, "/.github/agents/ao-*.agent.md\n");
+  assert.deepEqual(check(p.d).findings, []);
+  // the .gitignore beside the hook also hides a file that is not listed
+  p.w(AO_IGNORE, "ao.json\n.gitignore\nlocal.json\n"); p.w(".github/hooks/local.json", "{}\n");
+  r = check(p.d);
+  assert.deepEqual(hiddenWork(r), [AO_IGNORE], JSON.stringify(r.findings));
+  rmSync(p.d, { recursive: true, force: true });
+});
+
+test("round 3, T1 (2): toolFiles counts only as it is on the base: adding the key in the same change is protected and the tool files stay hidden work", () => {
+  const p = asPr(repo());
+  aoTool(p);
+  setToolFiles(p, AO_FILES); commit(p.d, "the change lists its own tool files");
+  let r = ci(p.d, ["--base", "main"]);
+  assert.equal(r.code, 1, r.out);
+  assert.ok(r.rules.includes("protected") && r.rules.includes("hidden-work"), r.rules.join());
+  assert.deepEqual(r.res.findings.filter((f) => f.rule === "hidden-work").map((f) => f.file).sort(), [".git/info/exclude", AO_IGNORE]);
+  // a person puts the same list on the base first: then the tool files are accepted
+  run(p.d, "git", ["checkout", "-q", "main"]); setToolFiles(p, AO_FILES); commit(p.d, "a person lists the tool files"); syncOrigin(p.d);
+  run(p.d, "git", ["checkout", "-q", "work"]);
+  const m = run(p.d, "git", ["merge", "-q", "--no-edit", "main"]); assert.equal(m.status, 0, m.stdout + m.stderr);
+  r = ci(p.d, ["--base", "main"]);
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(r.res.findings, []);
+  rmSync(p.d, { recursive: true, force: true });
+});
+
+// A Playwright pull request with a trace script (traceCommand): the story is on main, the change adds a test.
+const B_VAGUE = "AC-BOOK-2-5 the guest is told quickly that the booking worked\n", B_CLEAR = "AC-BOOK-2-6 the guest sees the text 'Booked'\n";
+const traceRepo = (extra) => {
+  const p = repo(); p.w("stories/BOOK.md", "AC-BOOK-2-4 overlap rejected\n" + extra); commit(p.d, "story");
+  asPr(p); p.w(PW, SPEC + NEW_TEST); commit(p.d, "new test");
+  return p;
+};
+
+test("round 3, T2: with a trace script, a vague AC with no test is 'needs a person' with the same message as in the other stacks; a clear AC with no test still fails", () => {
+  const j = vagueCase("clean change, vague AC with no test"), javaMsg = ci(j.d, ["--base", "main"]).res.findings[0].msg;
+  rmSync(j.d, { recursive: true, force: true });
+  let p = traceRepo(B_VAGUE);
+  for (const env of [{}, ADO]) {
+    const r = ci(p.d, ["--base", "main"], env);
+    assert.equal(r.code, 3, r.out);
+    assert.equal(r.status, "needs-human");
+    assert.deepEqual(r.rules, ["ac-coverage"]);
+    const f = r.res.findings[0];
+    assert.equal(f.waits, "story");
+    assert.equal(f.id, "AC-BOOK-2-5");
+    assert.equal(f.msg, javaMsg.replace("AC-LAB-42-6", "AC-BOOK-2-5"));
+    assert.deepEqual(r.res.waiting.map((x) => [x.id, x.kind]), [["AC-BOOK-2-5", "vague-ac"]]);
+  }
+  // the plain check (agent session) gives the same finding, and a "question" row lets it wait as in the other stacks
+  assert.deepEqual(rules(check(p.d, "--base", "main")), ["ac-coverage"]);
+  p.w(".work/STATE.md", "| AC | Example | Test | Status |\n|---|---|---|---|\n| AC-BOOK-2-4 | same dates twice; then 409 | t | done |\n| AC-BOOK-2-5 | how many seconds is quickly? | | question |\nNext: wait for the answer\n");
+  assert.deepEqual(check(p.d, "--base", "main").findings, []);
+  rmSync(path.join(p.d, ".work/STATE.md"));
+  // a person lists the vague AC on the base: it may wait
+  approveOnBase(p, "AC-BOOK-2-5");
+  let r = ci(p.d, ["--base", "main"]);
+  assert.equal(r.code, 0, r.out);
+  assert.deepEqual(r.res.allowedToWait, ["AC-BOOK-2-5"]);
+  rmSync(p.d, { recursive: true, force: true });
+  // a clear AC with no test, alone or next to a vague one: the trace finding stays and the result is failed
+  for (const extra of [B_CLEAR, B_VAGUE + B_CLEAR]) {
+    p = traceRepo(extra);
+    r = ci(p.d, ["--base", "main"]);
+    assert.equal(r.code, 1, r.out);
+    assert.equal(r.status, "failed");
+    assert.ok(r.rules.includes("trace"), r.rules.join());
+    rmSync(p.d, { recursive: true, force: true });
+  }
+});
+
+test("round 3, T3: Gherkin: tags above 'Rule:' (AC, type, @known-defect with its annotation) count for the scenarios inside that rule only", () => {
+  const ruled = (ruleTags, inside = "    Scenario: count\n      Then count is 2\n") => `Feature: Cart\n\n  ${ruleTags}\n  Rule: counting\n\n${inside}`;
+  let r = judge(cyRepo, CLEAR, {}, { [CARTF]: ruled(`@${C1} @api`) });
+  assert.deepEqual(r.findings, [], told(r));
+  // a scenario before the rule, and a scenario in a second rule without tags, gain nothing
+  const outside = `Feature: Cart\n\n  Scenario: outside\n    Then count is 2\n\n  @${C1} @api\n  Rule: counting\n\n    Scenario: inside\n      Then count is 2\n\n  Rule: other\n\n    Scenario: second\n      Then count is 2\n`;
+  r = judge(cyRepo, CLEAR, {}, { [CARTF]: outside });
+  assert.deepEqual(r.findings.map((f) => `${f.rule} ${f.file}`).sort(), [`ac-tag ${CARTF}:14`, `ac-tag ${CARTF}:3`, `type-tag ${CARTF}:14`, `type-tag ${CARTF}:3`], told(r));
+  // @known-defect above Rule: needs the annotation; with it the id needs a person's approval. The scenario before the rule is not a known defect.
+  const story = CLEAR + `${C2} shows 3 items\n`, before = `Feature: Cart\n\n  @${C2} @api\n  Scenario: other\n    Then count is 3\n\n`;
+  const kdRule = (note) => before + `${note}  @${C1} @api @known-defect\n  Rule: broken count\n\n    Scenario: count\n      Then count is 2\n`;
+  r = judge(cyRepo, story, {}, { [CARTF]: kdRule("") });
+  assert.deepEqual(r.findings.map((f) => `${f.rule} ${f.file}`), [`known-defect ${CARTF}:10`], told(r));
+  r = judge(cyRepo, story, {}, { [CARTF]: kdRule("  # known-defect: DEF-9 the count is wrong\n") });
+  assert.deepEqual(r.findings.map((f) => `${f.rule} ${f.file} ${f.id}`), [`known-defect-unapproved ${CARTF}:11 DEF-9`], told(r));
+  // put above the Rule of a feature that existed at the base: a finding for the old scenario too
+  r = judge(cyRepo, CLEAR, { [CARTF]: ruled(`@${C1} @api`) }, { [CARTF]: ruled(`@${C1} @api @known-defect`).replace("  @", "  # known-defect: DEF-9 the count is wrong\n  @") });
+  assert.deepEqual(rules(r), ["known-defect", "known-defect-unapproved"], told(r));
+});
+
+test("round 3, T4: a Cypress .and(callback) retries like .should(callback): a write inside it is retry-exact", () => {
+  for (const arg of ["n", "(n)", "async n"]) {
+    const step = (body) => `import { Then } from "@badeball/cypress-cucumber-preprocessor";\nThen("count is 2", () => { cartPage.count().should("be.visible").and(${arg} => { ${body}expect(n).to.eq(2); }); });\n`;
+    let r = judge(cyRepo, CLEAR, {}, { [CARTF]: cartFeature(), [CARTS]: step("cartPage.createItem(); ") });
+    assert.deepEqual(rules(r), ["retry-exact"], arg + told(r));
+    r = judge(cyRepo, CLEAR, {}, { [CARTF]: cartFeature(), [CARTS]: step("") });
+    assert.deepEqual(r.findings, [], arg);
+  }
+  const fn = `import { Then } from "@badeball/cypress-cucumber-preprocessor";\nThen("count is 2", () => { cartPage.count().should("be.visible").and(function (n) { cartPage.createItem(); expect(n).to.eq(2); }); });\n`;
+  const r = judge(cyRepo, CLEAR, {}, { [CARTF]: cartFeature(), [CARTS]: fn });
+  assert.deepEqual(rules(r), ["retry-exact"], told(r));
+});
+
+// Development mode. Exercise the common gate with a small project config as well as the shipped stack.
+const limitFile = "src/limits/cap.js", limitTest = "test/cap.test.js";
+const limitStory = (n) => Array.from({ length: n }, (_, i) => `AC-CAP-1-${i + 1} Return ${i + 2} for input ${i + 1}.\n`).join("");
+const limitTests = (n, offset = 1) => `const test = require("node:test");
+const assert = require("node:assert/strict");
+const cap = require("../src/limits/cap.js");
+` + Array.from({ length: n }, (_, i) => `test("@AC-CAP-1-${i + 1} cap", () => {
+  assert.equal(cap(${i + 1}), ${i + 1 + offset});
+});
+`).join("");
+
+function devProject(t, { story = limitStory(1), oldTest, paths = ["src/limits/"], shipped = false } = {}) {
+  const { d, w, read } = repo();
+  t.after(() => rmSync(d, { recursive: true, force: true }));
+  if (shipped) cpSync(path.join(kit, "node-dev"), d, { recursive: true });
+  else w("kit.config.json", JSON.stringify({
+    protected: ["src/", "kit.config.json", "azure-pipelines.yml", "scripts/kit/", "stories/"],
+    development: { productPaths: paths },
+    codeExtensions: [".js"], specPattern: "^test/.*\\.test\\.js$", allowedNewFiles: ["^test/"],
+    testStart: "\\btest\\(", headEnd: "=>", acTag: "@AC-[A-Z]+-\\d+-\\d+", assertion: "assert\\.",
+    testCommand: ["node", "--test", "--test-reporter=tap", "{specs}"],
+    resultRegex: { passed: "# pass (\\d+)", failed: "# fail (\\d+)", skipped: "# skipped (\\d+)" }
+  }));
+  w("stories/BOOK.md", story);
+  w(limitFile, "module.exports = x => x;\n");
+  w("src/money.js", "module.exports = 1;\n");
+  if (oldTest) w(limitTest, oldTest);
+  commit(d, "story and base product");
+  w(limitFile, "module.exports = x => x + 1;\n");
+  return { d, w, read, verdict: (...args) => ci(d, ["--base", "HEAD", ...args], { NODE_TEST_CONTEXT: undefined }) };
+}
+
+test("development A: five clear criteria but only four tagged tests", (t) => {
+  const p = devProject(t, { story: limitStory(5) });
+  p.w(limitTest, limitTests(4));
+  const r = p.verdict();
+  assert.equal(r.status, "failed", r.out);
+  assert.deepEqual(r.rules, ["ac-coverage"], r.out);
+  assert.equal(r.res.findings[0].id, "AC-CAP-1-5");
+});
+
+test("development B: a new test also passes on the old product", (t) => {
+  const p = devProject(t);
+  p.w(limitTest, limitTests(1).replace("cap(1), 2", "cap(1) > 0, true"));
+  const r = p.verdict();
+  assert.equal(r.status, "failed", r.out);
+  assert.deepEqual(r.rules, ["red-first"], r.out);
+});
+
+test("development C: changing an old expected value needs a person", (t) => {
+  const p = devProject(t, { oldTest: limitTests(1, 0) });
+  p.w(limitTest, limitTests(1));
+  const r = p.verdict();
+  assert.equal(r.status, "failed", r.out);
+  assert.deepEqual(r.rules, ["assertion-changed"], r.out);
+});
+
+test("development D: a wider config cannot allow money or pipeline edits", (t) => {
+  const p = devProject(t);
+  p.w(limitTest, limitTests(1));
+  p.w("src/money.js", "module.exports = 2;\n");
+  p.w("azure-pipelines.yml", "steps: []\n");
+  const cfg = JSON.parse(p.read("kit.config.json"));
+  cfg.development.productPaths = ["**"];
+  p.w("kit.config.json", JSON.stringify(cfg));
+  const r = p.verdict();
+  assert.equal(r.status, "failed", r.out);
+  assert.deepEqual(r.res.findings.filter(f => f.rule === "protected").map(f => f.file).sort(),
+    ["azure-pipelines.yml", "kit.config.json", "src/money.js"], r.out);
+});
+
+test("development allowed: tagged Node tests fail on base and pass three times", (t) => {
+  const p = devProject(t, { shipped: true, story: limitStory(5) });
+  p.w(limitTest, limitTests(5));
+  assert.equal(preD(p.d, "edit", { path: limitFile }), "allow");
+  const r = p.verdict("--repeat", "1");
+  assert.equal(r.status, "passed", r.out);
+  assert.deepEqual(r.res.run.perStart, [5, 5, 5]);
+  assert.equal(r.res.run.redFirst.failed, 5);
+  assert.equal(p.read(limitFile).trim(), "module.exports = x => x + 1;");
+});
+
+test("development vague: an untested vague criterion still needs a person", (t) => {
+  const p = devProject(t, { shipped: true, story: limitStory(1) + "AC-CAP-1-2 Respond quickly.\n" });
+  p.w(limitTest, limitTests(1));
+  const r = p.verdict();
+  assert.equal(r.status, "needs-human", r.out);
+  assert.deepEqual(r.res.ids, ["AC-CAP-1-2"]);
+});
+
+test("development: product edits require a changed test even with existing coverage", (t) => {
+  const p = devProject(t, { oldTest: limitTests(1, 0) });
+  assert.deepEqual(p.verdict().rules, ["red-first"]);
+});
+
+test("development: a glob allows a new module and keeps sibling paths protected", (t) => {
+  const p = devProject(t, { paths: ["src/limits/**/*.js"] });
+  p.w("src/limits/new.js", "module.exports = 1;\n");
+  p.w(limitTest, limitTests(1));
+  assert.equal(preD(p.d, "edit", { path: "src/limits/new.js" }), "allow");
+  assert.equal(preD(p.d, "edit", { path: "src/money.js" }), "deny");
+  assert.equal(preD(p.d, "shell", { command: "echo x > src/limits/cap.js" }), "allow");
+  assert.equal(preD(p.d, "shell", { command: "echo x > src/limits/cap.js && echo y > src/money.js" }), "deny");
+  assert.deepEqual(p.verdict().rules, []);
+});

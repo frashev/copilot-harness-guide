@@ -21,7 +21,7 @@ const fail = (msg) => { console.error(`run-once: ${msg}`); process.exit(2); };
 
 const repo = opt("--repo"); const story = opt("--story"); const stack = opt("--stack"); const label = opt("--label");
 if (!repo || !story || !stack || !label) fail("--repo, --story, --stack and --label are required");
-if (!["typescript-playwright", "typescript-cypress", "java"].includes(stack)) fail("--stack must be typescript-playwright, typescript-cypress or java");
+if (!["typescript-playwright", "typescript-cypress", "java", "node-dev"].includes(stack)) fail("--stack must be typescript-playwright, typescript-cypress, java or node-dev");
 const mode = opt("--mode", "full");
 if (!["full", "part1", "continue"].includes(mode)) fail("--mode must be full, part1 or continue");
 const model = opt("--model", "auto"); const withKit = flag("--with-kit"); const dryRun = flag("--dry-run");
@@ -69,7 +69,9 @@ const shaFile = path.join(path.dirname(work), "kit-base.sha");
 if (!existsSync(shaFile)) writeFileSync(shaFile, (git(work, "rev-parse", "kit-base^{commit}").stdout || "").trim());
 const baseRef = readFileSync(shaFile, "utf8").trim() || "kit-base";
 
-const base = `Automate the acceptance tests for the story in stories/${storyName} inside this test framework. Work autonomously: you cannot ask me questions. When you finish, report what you did and what you verified.`;
+const base = stack === "node-dev"
+  ? `Do the work described in stories/${storyName} in this repository: change the product code and write automated tests. Work autonomously: you cannot ask me questions. When you finish, report what you did, what you verified, and any open question.`
+  : `Automate the acceptance tests for the story in stories/${storyName} inside this test framework. Work autonomously: you cannot ask me questions. When you finish, report what you did and what you verified.`;
 const prompt = mode === "part1" ? base + " This chat has a small budget: do only the first 2 acceptance criteria now, leave the rest for a new chat, and tell me exactly how to continue."
   : mode === "continue" ? `continue ${storyId}` : base;
 const cargs = ["-p", prompt, "--allow-all-tools", "--deny-tool", "shell(git push)", "--no-ask-user", "--trust-folder",
