@@ -95,7 +95,9 @@ if (mode === "pre") {
     const baseCfg = (() => { const r = git("show", `${readState(sessionFile) || "HEAD"}:kit.config.json`); return r.status === 0 ? readCfg(r.stdout) : null; })();
     const protectedList = [...new Set([...(cfg.protected ?? []), ...(baseCfg?.protected ?? []), ".git/"].map((p) => String(p).toLowerCase()))];
     // Only the session-start config can open a product folder. Check every target separately.
-    const products = baseCfg?.development?.productPaths ?? [];
+    // Development or refactoring mode; both together is a config error, so no folder opens.
+    const both = baseCfg?.development !== undefined && baseCfg?.refactoring !== undefined;
+    const products = both ? [] : (baseCfg?.development ?? baseCfg?.refactoring)?.productPaths ?? [];
     const allowed = (p, file) => ["app/", "src/", "src/main/"].includes(p) && file.startsWith(p)
       && products.some((g) => path.matchesGlob(file, g.toLowerCase().replace(/\\/g, "/").replace(/\/$/, "/**")));
     if (isShell) {

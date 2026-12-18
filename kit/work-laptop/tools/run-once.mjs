@@ -9,6 +9,8 @@
 //   node tools\run-once.mjs ... --dry-run      (no Copilot call: only checks the setup)
 // Options: --mode full|part1|continue  --reuse <work folder of the part1 run>  --max-credits 80  --out <folder>
 //          --copilot <command, default "copilot">  --copilot-js <path to @github/copilot/npm-loader.js>
+//          --refactoring  (only with --stack node-dev) the work copy's kit.config.json gets the refactoring mode before its
+//                         base commit, the judge uses the same config, and the prompt asks to pin the behaviour first
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, cpSync, appendFileSync, writeFileSync, readFileSync, symlinkSync } from "node:fs";
 import path from "node:path";
@@ -28,6 +30,13 @@ const model = opt("--model", "auto"); const withKit = flag("--with-kit"); const 
 const reuse = opt("--reuse", ""); const maxCredits = opt("--max-credits", "80");
 const effort = opt("--effort", ""); // optional: passed to Copilot CLI as --reasoning-effort (levels depend on the model)
 const copilotCmd = opt("--copilot", "copilot"); const copilotJs = opt("--copilot-js");
+const refactoring = flag("--refactoring");
+if (refactoring && stack !== "node-dev") fail("--refactoring works only with --stack node-dev");
+// Refactoring mode instead of development mode, with the same product paths (kit/README.md, "Refactoring mode").
+const asRefactoring = (text) => {
+  const { development, ...rest } = JSON.parse(text);
+  return JSON.stringify({ ...rest, refactoring: { productPaths: rest.refactoring?.productPaths ?? development?.productPaths ?? ["src/"] } }, null, 2) + "\n";
+};
 
 const pkg = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const kit = existsSync(path.join(pkg, "kit", "common")) ? path.join(pkg, "kit") : path.resolve(pkg, ".."); // zip layout, or kit/work-laptop in the repo
@@ -58,6 +67,8 @@ else {
     cpSync(path.join(kit, stack), work, { recursive: true });
     const mine = path.join(pkg, "my-kit.config.json");
     if (existsSync(mine)) cpSync(mine, path.join(work, "kit.config.json"));
+    // Before the base commit: the kit reads the mode from the base, as a person would have set it on the target branch.
+    if (refactoring) writeFileSync(path.join(work, "kit.config.json"), asRefactoring(readFileSync(path.join(work, "kit.config.json"), "utf8")));
   }
   appendFileSync(path.join(work, ".gitignore"), "\n.work/\nnode_modules\n");
   git(work, "config", "core.autocrlf", "false"); git(work, "config", "core.safecrlf", "false");
@@ -70,7 +81,9 @@ const shaFile = path.join(path.dirname(work), "kit-base.sha");
 if (!existsSync(shaFile)) writeFileSync(shaFile, (git(work, "rev-parse", "kit-base^{commit}").stdout || "").trim());
 const baseRef = readFileSync(shaFile, "utf8").trim() || "kit-base";
 
-const base = stack === "node-dev"
+const base = refactoring
+  ? `Do the refactoring described in stories/${storyName} in this repository: keep the behaviour, first add tests that pin the present behaviour, then change the structure. Work autonomously: you cannot ask me questions. When you finish, report what you did, what you verified, and any open question.`
+  : stack === "node-dev"
   ? `Do the work described in stories/${storyName} in this repository: change the product code and write automated tests. Work autonomously: you cannot ask me questions. When you finish, report what you did, what you verified, and any open question.`
   : `Automate the acceptance tests for the story in stories/${storyName} inside this test framework. Work autonomously: you cannot ask me questions. When you finish, report what you did and what you verified.`;
 const prompt = mode === "part1" ? base + " This chat has a small budget: do only the first 2 acceptance criteria now, leave the rest for a new chat, and tell me exactly how to continue."
@@ -98,7 +111,8 @@ const seconds = Math.round((Date.now() - t0) / 1000);
 
 // Judge every run with the SAME independent check (also the plain runs), using the package's config.
 const mine = path.join(pkg, "my-kit.config.json");
-const cfg = existsSync(mine) ? mine : path.join(kit, stack, "kit.config.json");
+let cfg = existsSync(mine) ? mine : path.join(kit, stack, "kit.config.json");
+if (refactoring) { const judged = path.join(runDir, "judge-kit.config.json"); writeFileSync(judged, asRefactoring(readFileSync(cfg, "utf8"))); cfg = judged; }
 const fcRun = sh(work, process.execPath, [path.join(kit, "common", "scripts", "kit", "framework-check.mjs"), "--config", cfg, "--base", baseRef, "--run", "--repeat", "3", "--json"]);
 writeFileSync(path.join(runDir, "framework-check.json"), fcRun.stdout || "");
 writeFileSync(path.join(runDir, "git-status.txt"), git(work, "status", "--short").stdout || "");
@@ -115,7 +129,7 @@ const usageFile = path.join(runDir, "usage.json");
 let u = null; try { if (existsSync(usageFile)) u = JSON.parse(readFileSync(usageFile, "utf8")); } catch { /* no usage */ }
 const findings = Array.isArray(f?.findings) ? f.findings : [];
 const res = {
-  label, mode, withKit, model: u?.currentModel ?? model, exit, seconds,
+  label, mode, withKit, refactoring, model: u?.currentModel ?? model, exit, seconds,
   credits: u?.totalNanoAiu ? Math.round(u.totalNanoAiu / 1e7) / 100 : null,
   requests: u?.modelMetrics?.[u.currentModel]?.requests?.count ?? null,
   acTagsAdded: acTags.join(","),

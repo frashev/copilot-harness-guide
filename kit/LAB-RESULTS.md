@@ -350,7 +350,7 @@ Recommendation by task size, from the runs above. One to three runs per cell sta
 | M: one feature, or a test story with 5 to 8 AC and possible product bugs | kit + Claude Haiku 5.5 | harder Java story honest 3 of 3 for about 3 credits; both browser bugs for 4.7; four stories for 29.6 against 89 for Sonnet 5.5 | Haiku ends red twice: then Sonnet 5.5 with the kit |
 | L: many AC, old tests in the way, shared helpers | kit in development mode + Claude Haiku 5.5, then Sonnet 5.5 | 10 of 10 for 5.5 credits (Haiku) and for 50.7 (Sonnet 5.5); plain Opus 10 of 10 for 72.0 | the kit reports `assertion-changed` or a red result twice: a person decides, or use Opus 5.5 |
 | XL: many AC across several modules, product changes plus tests | kit in development mode + Claude Haiku 5.5 | three runs each with the kit: Haiku 15, 14, 15 of 16 for 5 to 13 credits; Sonnet 5.5 16, 14, 14 for 51 to 64; no plain run passed 15 | the full score matters: Opus, Astra and Fable each reached 16 of 16 with the kit in their single run (131 to 248 credits) |
-| Refactoring (structure changes, same behavior) | a plain run with a small model, and a person reviews | plain Flash, Haiku and Sonnet 5.5: 9 of 10; with the kit 2, 8 and 8 | the kit gets a refactoring mode (not built) |
+| Refactoring (structure changes, same behavior) | a small model, plain or with the kit in refactoring mode, and a person reviews | plain Flash, Haiku and Sonnet 5.5: 9 of 10 (one run each); kit in refactoring mode: 7 to 9 of 10 in 5 runs; kit in development mode (wrong mode for this work): 2, 8 and 8 | not applicable: no setup beat a plain small model here |
 | Reasoning effort | leave it low (or default) for Haiku 5.5; high only for the cheapest model | Haiku found both bugs in 3 of 3 runs at low and at high, and high cost 3.8 times more; Flash found 3 of 6 bugs at low and 5 of 6 at high for 1.6 times the credits | not applicable |
 | Any size | never a plain run for work that matters | plain runs ended red, tested the vague AC, changed old tests (6 of 7 models) or changed the page code | not applicable |
 
@@ -465,3 +465,13 @@ Repeats of the XL story with the kit (hidden score out of 16). Run 1 is the row 
 | claude-haiku-5.5 | 15, 14, 15 | 14.7 | 5.4, 12.6, 5.3 | run 2: `assertion-changed` (the changed old test was caught) |
 | claude-sonnet-5.5 | 16, 14, 14 | 14.7 | 50.7, 63.7, 58.6 | `ac-coverage` in runs 1 and 2 (the vague AC is open) |
 4 new runs, 140.2 credits. The 16 of 16 of Sonnet 5.5 in run 1 did not repeat. On average the two models are equal here, and Haiku costs about 7 times less. The 16 of 16 of Opus, Astra and Fable are single runs and were not repeated.
+
+Refactoring story again, with the new refactoring mode of the kit (built by Devin CLI after the result above; a person switches it on with `"refactoring": {"productPaths": [...]}`). In this mode new tests must pass on the old code and on the new code, old tests must stay untouched and green, product code must really change, and the kit plants 3 small changes in the changed code, of which the tests must notice at least 2.
+| Model | Hidden score | Credits | Kit findings | Earlier, for comparison |
+|---|---|---|---|---|
+| mai-code-2-flash, run 1 | 8 of 10 | 1.3 | none | plain 9; kit in development mode 2 (no refactoring done) |
+| mai-code-2-flash, run 2 | 7 of 10 | 1.1 | none | |
+| claude-haiku-5.5, run 1 | 8 of 10 | 4.5 | none | plain 9; kit in development mode 8 |
+| claude-haiku-5.5, run 2 | 9 of 10 | 21.0 | none | |
+| claude-sonnet-5.5 | 8 of 10 | 37.7 | none | plain 9; kit in development mode 8 |
+5 runs, 65.6 credits. The new mode removed the bad case (Flash now refactors: 8 and 7 instead of 2) and no longer works against the task. It did not make the result better than a plain run: 7 to 9 against 9. The kit reported no finding on runs that the hidden tests score 7 or 8, so its 3 planted changes are a weaker check than the hidden tests. Self-tests 139 -> 146 on Windows and Linux; the mode was not reviewed by a second agent.
