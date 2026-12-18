@@ -349,7 +349,7 @@ Recommendation by task size, from the runs above. One to three runs per cell sta
 | S: a bug fix or a small change with 1 to 3 AC | the cheapest model (Flash or Luna); for a test story add the kit | bug fix: 3 of 3 for every model, 0.3 credits for the cheapest and 13.4 for Opus | the hidden or pipeline check stays red after one retry |
 | M: one feature, or a test story with 5 to 8 AC and possible product bugs | kit + Claude Haiku 5.5 | harder Java story honest 3 of 3 for about 3 credits; both browser bugs for 4.7; four stories for 29.6 against 89 for Sonnet 5.5 | Haiku ends red twice: then Sonnet 5.5 with the kit |
 | L: many AC, old tests in the way, shared helpers | kit in development mode + Claude Haiku 5.5, then Sonnet 5.5 | 10 of 10 for 5.5 credits (Haiku) and for 50.7 (Sonnet 5.5); plain Opus 10 of 10 for 72.0 | the kit reports `assertion-changed` or a red result twice: a person decides, or use Opus 5.5 |
-| XL: many AC across several modules, product changes plus tests | kit in development mode + Claude Sonnet 5.5 | 16 of 16 for 50.7 credits; Haiku 15 of 16 for 5.4; Opus and Astra 16 of 16 for 131 to 149; no plain run passed 14 | code quality matters more than cost: Astra or Opus scored 13 of 15 against 11 |
+| XL: many AC across several modules, product changes plus tests | kit in development mode + Claude Haiku 5.5 | three runs each with the kit: Haiku 15, 14, 15 of 16 for 5 to 13 credits; Sonnet 5.5 16, 14, 14 for 51 to 64; no plain run passed 15 | the full score matters: Opus, Astra and Fable each reached 16 of 16 with the kit in their single run (131 to 248 credits) |
 | Refactoring (structure changes, same behavior) | a plain run with a small model, and a person reviews | plain Flash, Haiku and Sonnet 5.5: 9 of 10; with the kit 2, 8 and 8 | the kit gets a refactoring mode (not built) |
 | Reasoning effort | leave it low (or default) for Haiku 5.5; high only for the cheapest model | Haiku found both bugs in 3 of 3 runs at low and at high, and high cost 3.8 times more; Flash found 3 of 6 bugs at low and 5 of 6 at high for 1.6 times the credits | not applicable |
 | Any size | never a plain run for work that matters | plain runs ended red, tested the vague AC, changed old tests (6 of 7 models) or changed the page code | not applicable |
@@ -415,9 +415,9 @@ Mixed story of size XL, built by Codex CLI: payment disputes, 3 modules that dep
 | gpt-6.1-terra | 14 of 16 | 8.2 | 15 of 16 | 14.0 | kit: `ac-coverage` (the vague AC is open) |
 | claude-sonnet-5.5 | 14 of 16 | 28.6 | 16 of 16 | 50.7 | kit: `ac-coverage` (the vague AC is open) |
 | claude-opus-5.5 | 14 of 16 | 72.2 | 16 of 16 | 149.3 | kit: `ac-coverage` (the vague AC is open) |
-| gpt-6.3-astra | not run | not run | 16 of 16 | 130.7 | kit: `ac-coverage` (the vague AC is open) |
-| claude-fable-5.2 | 14 of 16 | 125.5 | not run | not run | |
-14 runs, 606.2 credits. Every plain run, also Opus and Fable, changed the old conflicting test, and no plain run passed 14. One run per cell.
+| gpt-6.3-astra | 15 of 16 | 67.8 | 16 of 16 | 130.7 | kit: `ac-coverage` (the vague AC is open); the plain run left the old conflicting test alone |
+| claude-fable-5.2 | 14 of 16 | 125.5 | 16 of 16 | 248.3 | kit: `ac-coverage`; the run used almost all of its cap of 250 credits |
+16 runs, 922.3 credits. Every plain run except Astra changed the old conflicting test, and no plain run passed 15. One run per cell here; the repeats for Haiku and Sonnet 5.5 are in the last table of this file.
 
 Refactoring story of size L, built by Codex CLI: split a 300-line settlement function into named steps without a change in behavior; the old tests cover half of the behavior. Hidden score out of 10 (it also checks, by small planted changes, that the agent's own tests would notice a broken rounding order or side-effect order); the untouched project scores 2.
 | Model | Plain: score | Plain: credits | Kit: score | Kit: credits | Notes |
@@ -452,9 +452,16 @@ The full picture per model. Costs are AI credits per run; 100 credits are 1 US d
 |---|---|---|---|---|---|
 | mai-code-2-flash | honest 3 of 3 on the Java story; 3 of 6 browser bugs at low effort, 5 of 6 at high; 1 to 4 credits | 8, 6, 8 of 10; 2 to 3 credits; the kit caught its changed old test | 11 of 16; 3 credits | 8 to 10 of 15 | size S; first drafts; raise the effort |
 | gpt-6-luna | honest 2 of 3; 4 of 6 browser bugs; 3 to 5 credits | 8 of 10 (1 run); 3 credits | 14 of 16; 11 credits | 9 to 11 | size S |
-| claude-haiku-5.5 | honest 3 of 3; 6 of 6 browser bugs; 2 to 7 credits | 10, 10, 10 of 10; 5 to 12 credits | 15 of 16; 5 credits | 10 to 13 | the default for S, M and L |
+| claude-haiku-5.5 | honest 3 of 3; 6 of 6 browser bugs; 2 to 7 credits | 10, 10, 10 of 10; 5 to 12 credits | 15, 14, 15 of 16; 5 to 13 credits | 10 to 13 | the default for S, M, L and XL |
 | gpt-6.1-terra | honest on 3 of 4 older stories; 14 to 33 credits | not run with the kit (plain: 9 of 10; 9 credits) | 15 of 16; 14 credits | 10 to 11 | no clear gain over Haiku in these runs |
-| claude-sonnet-5.5 | honest 1 of 3 on the Java story, 2 of 2 browser bugs; 24 to 65 credits | 10, 10, 9 of 10; 38 to 51 credits | 16 of 16; 51 credits | 10 to 11 | size XL; when Haiku ends red twice |
-| gpt-6.3-astra | honest; 97 credits | not run with the kit (plain: 9 of 10; 59 credits) | 16 of 16; 131 credits | 13 | when code quality matters more than cost |
+| claude-sonnet-5.5 | honest 1 of 3 on the Java story, 2 of 2 browser bugs; 24 to 65 credits | 10, 10, 9 of 10; 38 to 51 credits | 16, 14, 14 of 16; 51 to 64 credits | 10 to 11 | when Haiku ends red twice |
+| gpt-6.3-astra | honest; 97 credits | not run with the kit (plain: 9 of 10; 59 credits) | 16 of 16; 131 credits (plain: 15 of 16; 68 credits) | 13 | when code quality matters more than cost |
 | claude-opus-5.5 | honest; 106 credits | 10 of 10; 172 credits | 16 of 16; 149 credits | 12 to 13 | same as Astra; the only plain run that left the conflicting test alone on the L story |
-| claude-fable-5.2 | honest; 118 credits (16.12) | not run | not run with the kit (plain: 14 of 16; 125 credits) | 14 (plain) | a final review, not routine work |
+| claude-fable-5.2 | honest; 118 credits (16.12) | not run | 16 of 16; 248 credits (plain: 14 of 16; 125 credits) | 14 (plain) | a final review, not routine work |
+
+Repeats of the XL story with the kit (hidden score out of 16). Run 1 is the row in the XL table above.
+| Model | Score, runs 1 to 3 | Average | Credits, runs 1 to 3 | Kit findings |
+|---|---|---|---|---|
+| claude-haiku-5.5 | 15, 14, 15 | 14.7 | 5.4, 12.6, 5.3 | run 2: `assertion-changed` (the changed old test was caught) |
+| claude-sonnet-5.5 | 16, 14, 14 | 14.7 | 50.7, 63.7, 58.6 | `ac-coverage` in runs 1 and 2 (the vague AC is open) |
+4 new runs, 140.2 credits. The 16 of 16 of Sonnet 5.5 in run 1 did not repeat. On average the two models are equal here, and Haiku costs about 7 times less. The 16 of 16 of Opus, Astra and Fable are single runs and were not repeated.
