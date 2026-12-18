@@ -25,7 +25,7 @@ Check that with your company.
 Clone this repository, then:
 ```
 cd copilot-harness-guide
-node --test --test-reporter=tap kit\tests\kit.test.mjs   # expect: pass 146, fail 0
+node --test --test-reporter=tap kit\tests\kit.test.mjs   # expect: pass 161, fail 0
 ```
 Then follow the quick start in `index.html`, or `kit/work-laptop/START-HERE.md` for a measured comparison.
 
