@@ -2811,3 +2811,204 @@ test("run-once.mjs --refactoring: the work copy's config gets the refactoring mo
   assert.equal(bad.status, 2, bad.stdout + bad.stderr);
   rmSync(d, { recursive: true, force: true }); rmSync(out, { recursive: true, force: true });
 });
+
+// ---------- Round 4 (review of the development and refactoring modes): each test was red first ----------
+const R4_BASE = "module.exports = x => x + 1;\n", R4_NEW = "module.exports = (x) => x + 1;\n";
+const r4Test = (body, opts = "", head = "", name = "pin") => `const test = require("node:test");
+const assert = require("node:assert/strict");
+const cap = require("../src/limits/cap.js");
+${head}test("@AC-CAP-1-1 ${name}", ${opts}() => {
+  ${body}
+});
+`;
+const r4Commit = (d, ...files) => { run(d, "git", ["add", "--", ...files]); run(d, "git", ["commit", "-qm", "old"]); };
+const r4Check = (d, ...a) => {
+  const r = spawnSync("node", ["scripts/kit/framework-check.mjs", "--json", ...a], { cwd: d, encoding: "utf8", env: ciEnv({ NODE_TEST_CONTEXT: undefined }) });
+  return { code: r.status, out: r.stdout + r.stderr, ...JSON.parse(r.stdout || "{}") };
+};
+
+test("round 4, R1: a changed test file named with [ ] runs itself, not a sibling that its name matches as a pattern", (t) => {
+  let p = devProject(t);
+  p.w("test/c.test.js", r4Test("assert.equal(cap(1), 2);", "", "", "other"));
+  r4Commit(p.d, "test/c.test.js");
+  p.w("test/[cap].test.js", r4Test("assert.equal(cap(1), 999);"));
+  let r = p.verdict("--repeat", "1");
+  assert.equal(r.status, "failed", r.out);
+  assert.deepEqual(r.rules, ["fresh-run"], r.out);
+  p = rfProject(t, { base: R4_BASE, oldTest: null });
+  p.w("test/c.test.js", r4Test("assert.equal(cap(1), 2);", "", "", "other"));
+  r4Commit(p.d, "test/c.test.js");
+  p.w(RF_FILE, R4_NEW);
+  p.w("test/[cap].test.js", r4Test("assert.equal(cap(1), 999);"));
+  r = p.verdict("--repeat", "1");
+  assert.equal(r.status, "failed", r.out);
+  assert.deepEqual(r.rules, ["fresh-run", "pin-first"], r.out);
+});
+
+test("round 4, R2: a checker stopped during a planted change leaves the working tree as it was", async (t) => {
+  const { spawn } = await import("node:child_process");
+  const p = rfProject(t, { base: R4_BASE, oldTest: null });
+  const markDir = mkdtempSync(path.join(tmpdir(), "kit-mark-")), mark = path.join(markDir, "planted");
+  t.after(() => rmSync(markDir, { recursive: true, force: true }));
+  p.w(RF_FILE, R4_NEW);
+  p.w(RF_PIN, r4Test(`if (cap(1) !== 2) { require("node:fs").writeFileSync(${JSON.stringify(mark)}, "x"); await new Promise((r) => setTimeout(r, 1500)); }\n  assert.equal(cap(1), 2);`, "async "));
+  const before = p.status();
+  const child = spawn("node", ["scripts/kit/framework-check.mjs", "--base", "HEAD", "--run", "--json"], { cwd: p.d, stdio: "ignore", env: ciEnv({ NODE_TEST_CONTEXT: undefined }) });
+  const end = new Promise((res) => child.on("exit", res));
+  for (let i = 0; i < 4000 && child.exitCode === null && !existsSync(mark); i++) await new Promise((r) => setTimeout(r, 15));
+  assert.ok(existsSync(mark), "the planted change never ran");
+  child.kill();
+  await end;
+  await new Promise((r) => setTimeout(r, 2000));
+  assert.equal(p.read(RF_FILE), R4_NEW);
+  assert.equal(p.status(), before);
+});
+
+test("round 4, R3: a planted change cannot overwrite an untracked file", (t) => {
+  const p = rfProject(t, { base: R4_BASE, oldTest: null });
+  p.w(RF_FILE, R4_NEW);
+  p.w("note.txt", "before");
+  p.w(RF_PIN, r4Test('if (cap(1) === 0) require("node:fs").writeFileSync("note.txt", "after");\n  assert.equal(cap(1), 2);'));
+  const r = p.verdict("--repeat", "1");
+  assert.equal(p.read("note.txt"), "before", r.out);
+  assert.equal(r.status, "passed", r.out);
+});
+
+test("round 4, R4: an old expected value changed through a constant that an unchanged assertion reads needs a person", (t) => {
+  const p = devProject(t, { oldTest: r4Test("assert.equal(cap(1), expected);", "", "const expected = 1;\n") });
+  p.w(limitTest, r4Test("assert.equal(cap(1), expected);", "", "const expected = 2;\n"));
+  const r = p.verdict("--repeat", "1");
+  assert.equal(r.status, "failed", r.out);
+  assert.deepEqual(r.rules, ["assertion-changed"], r.out);
+});
+
+test("round 4, R5: refactoring rejects an old test that is no longer registered or never runs", (t) => {
+  const old = r4Test("assert.equal(cap(1), 2);", "", "", "old");
+  const changes = [
+    (s) => s.replace('test("@AC-CAP-1-1 old", () => {', "function old() { // @AC-CAP-1-1 old").replace("});", "}"),
+    (s) => s.replace('test("@AC', 'if (false) test("@AC'),
+  ];
+  for (const change of changes) {
+    const p = rfProject(t, { base: R4_BASE, oldTest: old });
+    p.w(RF_FILE, R4_NEW);
+    p.w(RF_OLD_TEST, change(old));
+    p.w(RF_PIN, r4Test("assert.equal(cap(1), 2);"));
+    const r = p.verdict("--repeat", "1");
+    assert.equal(r.status, "failed", r.out);
+    assert.deepEqual(r.rules, ["test-deleted"], r.out);
+  }
+});
+
+test("round 4, R6: a pinning test that is skipped on the old product does not pin it", (t) => {
+  const p = rfProject(t, { base: "module.exports = x => x;\n", oldTest: null });
+  p.w(RF_FILE, R4_NEW);
+  p.w(RF_PIN, r4Test("assert.equal(cap(1), 2);", "{ skip: cap(1) === 1 }, ", 'test("@AC-CAP-1-1 smoke", () => { assert.equal(1, 1); });\n'));
+  const r = p.verdict("--repeat", "1");
+  assert.equal(r.status, "failed", r.out);
+  assert.deepEqual(r.rules, ["pin-first"], r.out);
+});
+
+test("round 4, R7: a planted change that only times out or ends the test process is not caught", (t) => {
+  const cases = [
+    ["if (cap(1) === 0) await new Promise((r) => setTimeout(r, 300));\n  assert.equal(1, 1);", "{ timeout: 80 }, async "],
+    ["if (cap(1) === 0) process.exit(17);\n  assert.equal(1, 1);", ""],
+  ];
+  for (const [body, opts] of cases) {
+    const p = rfProject(t, { base: R4_BASE, oldTest: null });
+    p.w(RF_FILE, R4_NEW);
+    p.w(RF_PIN, r4Test(body, opts));
+    const r = p.verdict("--repeat", "1");
+    assert.equal(r.status, "failed", r.out);
+    assert.deepEqual(r.rules, ["pin-weak"], r.out);
+  }
+});
+
+test("round 4, R8: a full scan (--all) in refactoring mode with no product change is not clean", (t) => {
+  const p = rfProject(t);
+  p.w(RF_PIN, RF_STRONG);
+  const r = r4Check(p.d, "--all", "--run");
+  assert.notEqual(r.code, 0, r.out);
+  assert.ok(r.findings.some((f) => f.rule === "no-refactor"), r.out);
+});
+
+test("round 4, R9: invalid refactoring productPaths give a deny in the pre hook and a config finding", (t) => {
+  for (const productPaths of ["src/", [null]]) {
+    const p = rfProject(t, { mode: { refactoring: { productPaths } } });
+    p.w(RF_FILE, RF_NEW);
+    p.w(RF_PIN, RF_STRONG);
+    const h = hook(p.d, "pre", JSON.stringify({ toolName: "edit", toolArgs: { path: RF_FILE } }));
+    assert.equal(h.permissionDecision, "deny", h.raw);
+    const r = p.verdict();
+    assert.equal(r.status, "failed", r.out);
+    assert.deepEqual(r.rules, ["config"], r.out);
+    assert.equal(check(p.d).code, 2);
+  }
+});
+
+test("round 4, R10: a protected product root other than app/ or src/ opens when productPaths names it", (t) => {
+  const libTest = r4Test("assert.equal(cap(1), 2);").replace("../src/limits/cap.js", "../lib/cap.js");
+  for (const dev of [true, false]) {
+    const p = dev ? devProject(t, { paths: ["lib/"] }) : rfProject(t, { mode: { refactoring: { productPaths: ["lib/"] } }, oldTest: null });
+    const cfg = JSON.parse(p.read("kit.config.json"));
+    cfg.protected.push("lib/");
+    p.w("kit.config.json", JSON.stringify(cfg));
+    p.w("lib/cap.js", dev ? "module.exports = x => x;\n" : R4_BASE);
+    p.w(RF_FILE, dev ? "module.exports = x => x;\n" : RF_BASE);
+    commit(p.d, "lib product");
+    p.w("lib/cap.js", R4_NEW);
+    p.w("test/pin.test.js", libTest);
+    assert.equal(preD(p.d, "edit", { path: "lib/cap.js" }), "allow");
+    const r = p.verdict("--repeat", "1");
+    assert.equal(r.status, "passed", r.out);
+  }
+});
+
+test("round 4, R11: a test file named with [ ] and no matching sibling runs and counts", (t) => {
+  const p = devProject(t);
+  p.w("test/[cap].test.js", limitTests(1));
+  const r = p.verdict("--repeat", "1");
+  assert.equal(r.status, "passed", r.out);
+  assert.equal(r.res.run.redFirst.failed, 1, r.out);
+  assert.deepEqual(r.res.run.perStart, [1, 1, 1], r.out);
+});
+
+test("round 4, R12: a binary plus after a quoted operand is planted", (t) => {
+  const p = rfProject(t, { base: 'module.exports = "ok";\n', oldTest: null });
+  p.w(RF_FILE, 'module.exports = "o" + "k";\n');
+  p.w(RF_PIN, r4Test('assert.equal(cap, "ok");'));
+  const r = p.verdict("--repeat", "1");
+  assert.equal(r.status, "passed", r.out);
+  assert.deepEqual(planted(r), [["swap-plus-minus", 1, true]], r.out);
+});
+
+test("round 4, R13: code inside a template literal interpolation is planted", (t) => {
+  const p = rfProject(t, { base: "module.exports = (x) => String(x + 1);\n", oldTest: null });
+  p.w(RF_FILE, "module.exports = (x) => `${x + 1}`;\n");
+  p.w(RF_PIN, r4Test('assert.equal(cap(1), "2");'));
+  const r = p.verdict("--repeat", "1");
+  assert.equal(r.status, "passed", r.out);
+  assert.deepEqual(planted(r), [["swap-plus-minus", 1, true]], r.out);
+});
+
+test("round 4, R14: productPaths match the same way in the pre hook and in CI (letter case, backslashes)", (t) => {
+  const p = devProject(t, { paths: ["SRC\\LIMITS\\"] });
+  p.w(limitTest, limitTests(1));
+  assert.equal(preD(p.d, "edit", { path: limitFile }), "allow");
+  const r = p.verdict("--repeat", "1");
+  assert.equal(r.status, "passed", r.out);
+});
+
+test("round 4, R15: an old test file moved without a change is not a deleted test", (t) => {
+  let p = devProject(t, { oldTest: r4Test("assert.equal(cap(0), 0);", "", "", "zero") });
+  run(p.d, "git", ["mv", limitTest, "test/moved.test.js"]);
+  p.w(limitFile, "module.exports = x => 2 * x;\n");
+  p.w("test/pin.test.js", limitTests(1));
+  let r = p.verdict("--repeat", "1");
+  assert.equal(r.status, "passed", r.out);
+  p = rfProject(t);
+  run(p.d, "git", ["mv", RF_OLD_TEST, "test/moved.test.js"]);
+  p.w(RF_FILE, RF_NEW);
+  p.w(RF_PIN, RF_STRONG);
+  r = p.verdict("--repeat", "1");
+  assert.equal(r.status, "passed", r.out);
+});
