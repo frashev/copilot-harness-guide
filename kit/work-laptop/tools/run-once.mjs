@@ -26,6 +26,7 @@ const mode = opt("--mode", "full");
 if (!["full", "part1", "continue"].includes(mode)) fail("--mode must be full, part1 or continue");
 const model = opt("--model", "auto"); const withKit = flag("--with-kit"); const dryRun = flag("--dry-run");
 const reuse = opt("--reuse", ""); const maxCredits = opt("--max-credits", "80");
+const effort = opt("--effort", ""); // optional: passed to Copilot CLI as --reasoning-effort (levels depend on the model)
 const copilotCmd = opt("--copilot", "copilot"); const copilotJs = opt("--copilot-js");
 
 const pkg = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -77,6 +78,7 @@ const prompt = mode === "part1" ? base + " This chat has a small budget: do only
 const cargs = ["-p", prompt, "--allow-all-tools", "--deny-tool", "shell(git push)", "--no-ask-user", "--trust-folder",
   "--model", model, "--max-ai-credits", String(maxCredits), "--usage-output-file", path.join(runDir, "usage.json"),
   "--share", path.join(runDir, "transcript.md"), "--no-auto-update", "--disable-client-telemetry", "--log-dir", path.join(runDir, "logs")];
+if (effort) cargs.push("--reasoning-effort", effort);
 
 const t0 = Date.now(); let exit = null;
 if (dryRun) {
