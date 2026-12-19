@@ -962,7 +962,7 @@ if (cfg.testDesign) {
   // A TD tag exists for an AC only when one real test carries both in its head. Comments and bodies do not count.
   const tdTagRe = /(?<![\w-])TD-[\w-]*\w/g;
   const tdKey = (ac, tag) => `${ac}\0${tag}`;
-  const tdFiles = new Map();
+  const tdFiles = new Map(), tdKd = new Set(); // tdKd: AC + TD tag pairs that a known-defect test carries
   const allSpecs = [...new Set(gitz("ls-files", "-z").concat(untrackedList))]
     .filter((f) => existsSync(f) && inScope(f) && isSpec(f) && !f.startsWith(storiesDir));
   for (const f of allSpecs) {
@@ -974,6 +974,7 @@ if (cfg.testDesign) {
         const k = tdKey(ac, m[0]);
         if (!tdFiles.has(k)) tdFiles.set(k, new Set());
         tdFiles.get(k).add(f);
+        if (t.kd) tdKd.add(k);
       }
     }
   }
@@ -1007,7 +1008,41 @@ if (cfg.testDesign) {
     return { text, notNeeded: false, validNotNeeded: false, tags, invalid: tags.some((x) => !/^TD-[\w-]*\w$/.test(x)) };
   };
   const unknown = (ac, tags) => tags.some((tag) => !tdExists(ac, tag));
-  const limitRe = /\d|\b(at most|at least|maximum|minimum|up to|no more than|between|exactly|within)\b/i;
+  const limitRe = /\b(at most|at least|maximum|minimum|up to|no more than|between|exactly|within)\b/i;
+  // An HTTP status code is not a limit: a number 100..599 right after HTTP, status, return(s), get(s), with, response or
+  // code, alone in brackets "(200)", or right before "with status" / "response"; a list such as "400, 403 or 404" with one
+  // such member counts as a whole. A number followed by a unit ("with 200 characters") is never a status code.
+  const unitAfter = /^\s*(?:characters?|chars?|items?|digits?|letters?|words?|bytes?|[kmg]b|seconds?|secs?|minutes?|mins?|hours?|days?|weeks?|months?|years?|ms|cents?|eur|usd|euros?|dollars?|percent|%|times|attempts?|tries|requests?|entries|records?|rows?|lines?|users?|cards?|files?|pages?|results?|payments?)(?![a-z])/i;
+  const statusAt = (text) => {
+    const nums = [...text.matchAll(/\d+/g)].map((m) => ({ at: m.index, end: m.index + m[0].length, code: /^[1-5]\d\d$/.test(m[0]) && !unitAfter.test(text.slice(m.index + m[0].length)) }));
+    const said = ({ at, end }) => /\b(?:HTTP|status|returns?|gets?|with|response|code)\s*:?\s*$/i.test(text.slice(Math.max(0, at - 20), at))
+      || (/\(\s*$/.test(text.slice(0, at)) && /^\s*\)/.test(text.slice(end))) || /^\s*(?:with status|response)\b/i.test(text.slice(end));
+    const out = new Set();
+    for (let i = 0; i < nums.length;) {
+      let j = i;
+      while (j + 1 < nums.length && /^\s*(?:,\s*(?:and|or)?|and|or|\/)\s*$/i.test(text.slice(nums[j].end, nums[j + 1].at))) j++;
+      const list = nums.slice(i, j + 1);
+      if (list.some((n) => n.code && said(n))) for (const n of list) if (n.code) out.add(n.at);
+      i = j + 1;
+    }
+    return out;
+  };
+  // The numbers of an AC in plant order: a number of a limit phrase ("at most 140", "between 1 and 140", "1 to 140",
+  // "141 or more") first, largest first; then the other numbers, largest first. Only limit-phrase numbers have neighbours.
+  const limitPhrases = [
+    /\b(?:at most|at least|maximum(?:\s+of)?|minimum(?:\s+of)?|up to|no more than|exactly|within)\s+(\d+)/gid,
+    /\bbetween\s+(\d+)\s+and\s+(\d+)/gid,
+    /(?<![\w.])(\d+)\s+to\s+(\d+)(?![\w.])/gid,
+    /(?<![\w.])(\d+)(?:\s+[a-z]+)?\s+or\s+(?:more|fewer|less)\b/gid,
+  ];
+  const acNumbers = (text) => {
+    const inPhrase = new Set();
+    for (const re of limitPhrases) for (const m of text.matchAll(re)) for (let k = 1; k < m.length; k++) if (m[k]) inPhrase.add(m.indices[k][0]);
+    const limits = new Set(), others = new Set(), status = statusAt(text);
+    for (const m of text.matchAll(/\d+/g)) if (!status.has(m.index)) (inPhrase.has(m.index) ? limits : others).add(m[0]);
+    const desc = (s) => [...s].sort((a, b) => Number(b) - Number(a));
+    return { numbers: [...desc(limits), ...desc(others).filter((n) => !limits.has(n))], limitNumbers: limits };
+  };
   const accessRe = /\b(only|owners?|(?:un)?authori[sz]ed|permissions?|roles?|admins?|logged in|log ?in|sign(?:ed)? in)\b|\bown\s/i;
 
   for (const [story, ids] of clearByStory) {
@@ -1019,7 +1054,7 @@ if (cfg.testDesign) {
     const rows = tableRows(tableFile);
     for (const id of ids) {
       const text = textById.get(id) ?? "";
-      const limit = limitRe.test(text), access = accessRe.test(text);
+      const limit = limitRe.test(text) || acNumbers(text).numbers.length > 0, access = accessRe.test(text);
       const row = rows.get(id);
       if (!row) {
         const rule = limit ? "td-boundary" : access ? "td-access" : "td-happy";
@@ -1072,8 +1107,9 @@ if (cfg.testDesign) {
         const tags = cells.boundary.tags;
         tdEligible.push({
           id, tags,
-          numbers: [...new Set(text.match(/\d+/g) ?? [])],
+          ...acNumbers(text),
           specFiles: [...new Set(tags.flatMap((tag) => filesOf(id, tag)))].sort(),
+          kdTags: tags.filter((tag) => tdKd.has(tdKey(id, tag))),
         });
       }
     }
@@ -1182,20 +1218,29 @@ const MUTATIONS = [
 // the current product), so a stopped check or a test that writes files cannot change the real working tree. The copy
 // must pass the tests unchanged first (control run): else a failure there would count as a caught change.
 // Run already prepared plants one at a time in a temporary copy. The real work tree is never written.
-const runPlants = (planted, command, caughtBy, files = [...new Set(planted.map((p) => p.file))]) => {
+// A run that executed no test (ranTests = 0) proves nothing: the result says "empty" ("control" or "plant"), never a
+// passed control or a missed change.
+// also (test design): a second run (the row's known-defect tests) in the same copy, (cwd) => { ran, sig }. Its result in
+// the control run is kept; a plant that the must-pass run did not catch gets changed = true when that result differs.
+const runPlants = (planted, command, caughtBy, ranTests, files = [...new Set(planted.map((p) => p.file))], also = null) => {
   const original = new Map(files.map((f) => [f, readFileSync(f)]));
   const tree = () => git("status", "--porcelain=v1", "-z", "--untracked-files=all") + "\0" + git("diff", "--binary", "--no-ext-diff", "--no-color");
   const before = tree();
   const copyRun = (work) => { try { return inCopy(work, false); } catch { return false; } };
+  let empty = null, alsoControl = null;
   const control = !planted.length || copyRun((cwd) => {
     const c = runCmd(command, cwd), cout = (c.stdout ?? "") + (c.stderr ?? "");
+    if (!caughtBy(cout) && !ranTests(cout)) { empty = "control"; return true; }
     if (c.status !== 0 || caughtBy(cout)) return false;
+    if (also) { const a = also(cwd); if (a.ran) alsoControl = a.sig; }
     for (const p of planted) {
       const at = join(cwd, p.file);
       try {
         writeFileSync(at, p.text);
-        const r = runCmd(command, cwd);
-        p.caught = caughtBy((r.stdout ?? "") + (r.stderr ?? ""));
+        const r = runCmd(command, cwd), out = (r.stdout ?? "") + (r.stderr ?? "");
+        p.caught = caughtBy(out);
+        if (!p.caught && !ranTests(out)) { p.empty = true; empty ??= "plant"; }
+        if (!p.caught && alsoControl !== null) { const a = also(cwd); p.changed = a.ran && a.sig !== alsoControl; }
       } finally {
         writeFileSync(at, original.get(p.file));
       }
@@ -1203,9 +1248,9 @@ const runPlants = (planted, command, caughtBy, files = [...new Set(planted.map((
     return true;
   });
   const restored = [...original].every(([f, bytes]) => existsSync(f) && readFileSync(f).equals(bytes)) && tree() === before;
-  return { planted: planted.map(({ text, caught = false, ...p }) => ({ ...p, caught })), restored, control };
+  return { planted: planted.map(({ text, caught = false, ...p }) => ({ ...p, caught })), restored, control, empty, alsoRan: alsoControl !== null };
 };
-const plantChanges = (files, command, caughtBy) => {
+const plantChanges = (files, command, caughtBy, ranTests) => {
   const planted = [];
   for (const m of MUTATIONS) for (const f of files) {
     const text = readFileSync(f).toString("utf8"), hit = m.find(strip(text, f, true, true));
@@ -1214,7 +1259,7 @@ const plantChanges = (files, command, caughtBy) => {
       text: text.slice(0, hit.at) + hit.to + text.slice(hit.at + hit.from.length) });
     break;
   }
-  return runPlants(planted, command, caughtBy, files);
+  return runPlants(planted, command, caughtBy, ranTests, files);
 };
 
 if (productChanged && !specs.length)
@@ -1320,6 +1365,11 @@ if ((flag("--run") || flag("--repeat")) && (specs.length || stepsChanged || full
   // a cancel or a test process that ended early. A runner exit code alone does not count.
   const codeFailures = (o) => (o.match(/^[ \t]*---\r?\n[\s\S]*?^[ \t]*\.\.\.\r?$/gm) ?? []).filter((b) => /failureType: 'testCodeFailure'/.test(b) && !/^\s*exitCode:/m.test(b)).length;
   const caughtBy = (o) => (tap(o) ? codeFailures(o) : one(o, rx(cfg.resultRegex.failed)) + one(o, rx(cfg.resultRegex.errors ?? "$^"))) > 0;
+  // Tests that really ran: passed + failed + errors, or (Maven: "Tests run" is the total) the total minus the skipped ones.
+  const ranTests = (o) => {
+    const n = (k) => one(o, rx(cfg.resultRegex[k] ?? "$^"));
+    return cfg.resultRegex.passedIsTotal ? n("passed") - n("skipped") : n("passed") + n("failed") + n("errors");
+  };
   if (fullSuite && tap(out)) {
     const ran = new Set([...out.matchAll(/^\s*(?:not )?ok \d+ - (.*?)(\s+# (?:SKIP|TODO)\b.*)?\r?$/gm)].filter((m) => !m[2]).map((m) => m[1].replace(/\\(.)/g, "$1")));
     const told = new Set(findings.filter((x) => ["test-deleted", "ac-tag-removed", "assertion-changed"].includes(x.rule)).map((x) => x.file));
@@ -1331,10 +1381,12 @@ if ((flag("--run") || flag("--repeat")) && (specs.length || stepsChanged || full
   // with fewer plantable changes all but one, at least 1.
   if (fullSuite && specs.length && !findings.some((f) => f.rule === "pin-first" || f.rule === "fresh-run")) {
     const targets = changedSet.filter((f) => isProduct(f) && (cfg.codeExtensions ?? []).some((e) => f.endsWith(e))).sort();
-    const { planted, restored, control } = plantChanges(targets, command(1).concat(kd?.excludeArgs ?? []), caughtBy);
+    const { planted, restored, control, empty } = plantChanges(targets, command(1).concat(kd?.excludeArgs ?? []), caughtBy, ranTests);
     const caught = planted.filter((p) => p.caught).length, required = planted.length >= 3 ? 2 : Math.max(1, planted.length - 1);
     run.mutations = { planted, caught, required };
-    if (!control)
+    if (empty)
+      add("run", "pin-weak", `the planted run executed no tests (${empty === "control" ? "the control run in a temporary copy of the work tree" : planted.filter((p) => p.empty).map((p) => `${p.file}:${p.line} ${p.kind} (${p.change})`).join("; ")}), so the planted changes cannot be judged. The test command must select and run the tests in that copy (tracked and new files; files that git ignores are not copied). Fix the selection, or ask the human.`);
+    else if (!control)
       add("run", "pin-weak", "the tests do not pass unchanged in a temporary copy of the work tree (tracked and new files; files that git ignores are not copied), so the planted changes cannot be judged. Make the tests independent of ignored files, or ask the human.");
     else if (caught < required)
       add("run", "pin-weak", `the tests caught ${caught} of ${planted.length} small planted change(s) in the changed product files; at least ${required} must make them fail. ${planted.length ? planted.map((p) => `${p.file}:${p.line} ${p.kind} (${p.change}) ${p.caught ? "caught" : "missed"}`).join("; ") + "." : "No change could be planted (no binary + or -, no < or >, no number above 1 in the changed code)."} Pin the present behaviour with exact values, also at the edges.`);
@@ -1366,22 +1418,34 @@ if ((flag("--run") || flag("--repeat")) && (specs.length || stepsChanged || full
         .filter((f) => existsSync(f) && inScope(f) && !isSpec(f) && !f.startsWith(storiesDir)
           && !(f === tdDir || f.startsWith(tdDir + "/")) && matchesProduct(f))
         .sort();
-      const rowPlants = [];
-      for (const f of productFiles) {
-        const text = readFileSync(f, "utf8");
-        if (text.includes("\0")) continue;
-        const stripped = strip(text, f, true, true);
-        for (const N of row.numbers) {
-          const re = new RegExp(`(?<![\\w$.])${N}(?![\\w$]|\\.\\d)`, "g");
-          for (const m of stripped.matchAll(re)) {
-            const to = String(Number(N) + 1);
-            rowPlants.push({ file: f, line: text.slice(0, m.index).split("\n").length, kind: "number-plus-one", change: `${N} -> ${to}`,
-              text: text.slice(0, m.index) + to + text.slice(m.index + N.length) });
-            if (rowPlants.length === 3) break;
-          }
-          if (rowPlants.length === 3) break;
-        }
+      // Per number of the AC (in plant order): its occurrences in a comparison first, then its other occurrences, then
+      // (limit-phrase numbers only) the neighbour N+1 or N-1 in a comparison that means the same limit:
+      // "at most 140" is also "x < 141", "x >= 141" (rejected), "141 > x" or "141 <= x".
+      const sources = productFiles.map((f) => ({ f, text: readFileSync(f, "utf8") })).filter((x) => !x.text.includes("\0"))
+        .map((x) => ({ ...x, stripped: strip(x.text, x.f, true, true) }));
+      const opBefore = (s, at) => s.slice(Math.max(0, at - 40), at).trimEnd().match(/(?:^|[^<>=!-])(<=?|>=?)$/)?.[1];
+      const opAfter = (s, end) => s.slice(end, end + 40).trimStart().match(/^(<=?|>=?)(?![<>=])/)?.[1];
+      const compared = (s, at, end) => Boolean(opBefore(s, at) || opAfter(s, end))
+        || /[=!]=$/.test(s.slice(Math.max(0, at - 40), at).trimEnd()) || /^[=!]=/.test(s.slice(end, end + 40).trimStart());
+      const occurrences = (N) => {
+        const found = (V, keep) => { for (const x of sources) for (const m of x.stripped.matchAll(new RegExp(`(?<![\\w$.])${V}(?![\\w$]|\\.\\d)`, "g"))) keep(x, m.index, m.index + V.length, V); };
+        const inCompare = [], plain = [], near = [];
+        found(N, (x, at, end, V) => (compared(x.stripped, at, end) ? inCompare : plain).push({ x, at, V }));
+        if (row.limitNumbers.has(N)) for (const [V, before, after] of [[Number(N) + 1, ["<", ">="], [">", "<="]], [Number(N) - 1, [">", "<="], ["<", ">="]]])
+          if (V >= 0) found(String(V), (x, at, end, v) => { if (before.includes(opBefore(x.stripped, at)) || after.includes(opAfter(x.stripped, end))) near.push({ x, at, V: v }); });
+        return [...inCompare, ...plain, ...near];
+      };
+      const rowPlants = [], used = new Set();
+      for (const N of row.numbers) {
         if (rowPlants.length === 3) break;
+        for (const { x, at, V } of occurrences(N)) {
+          if (rowPlants.length === 3) break;
+          if (used.has(`${x.f}\0${at}`)) continue;
+          used.add(`${x.f}\0${at}`);
+          const to = String(Number(V) + 1);
+          rowPlants.push({ file: x.f, line: x.text.slice(0, at).split("\n").length, kind: "number-plus-one", change: `${V} -> ${to}`,
+            text: x.text.slice(0, at) + to + x.text.slice(at + V.length) });
+        }
       }
       if (!rowPlants.length) { notChecked(`the number(s) ${row.numbers.join(", ")} were not found under productPaths`); continue; }
 
@@ -1390,23 +1454,41 @@ if ((flag("--run") || flag("--repeat")) && (specs.length || stepsChanged || full
       let rowCommand = commandFor(toFiles(specFiles), false, 1).concat(kd?.excludeArgs ?? []);
       const escRe = (x) => x.replace(/[^\w-]/g, (c) => "\\" + c).replace(/-/g, "\\-");
       const tagsRe = `(?<![\\w-])(?:${row.tags.map(escRe).join("|")})(?![\\w-])`;
-      if (Array.isArray(cfg.tagFilter)) rowCommand = rowCommand.concat(cfg.tagFilter.map((a) => String(a).split("{tagsRe}").join(tagsRe)));
+      // {tagsRe}: a regular expression for the row's TD tags; {tags}: the TD tags joined with "|" (a JUnit 5 tag expression).
+      const expand = (args) => args.map((a) => String(a).split("{tagsRe}").join(tagsRe).split("{tags}").join(row.tags.join("|")));
+      if (Array.isArray(cfg.tagFilter)) rowCommand = rowCommand.concat(expand(cfg.tagFilter));
       else if (nodeTest) {
         const at = rowCommand.indexOf("--test");
         if (at >= 0) rowCommand.splice(at + 1, 0, `--test-name-pattern=${tagsRe}`);
       }
+      // Known-defect boundary tests of the row are left out of the must-pass run. They run alone (knownDefect.onlyArgs plus
+      // knownDefect.tagFilter) in the control and after each plant: a changed result (a failing one passes, or the other
+      // way) also counts as noticed. A product with the defect on the limit is repaired by the plant.
+      const kdRow = kd && row.kdTags.length > 0;
+      const kdCommand = kdRow && Array.isArray(kd.tagFilter) ? commandFor(toFiles(specFiles), false, 1).concat(kd.onlyArgs ?? [], expand(kd.tagFilter)) : null;
+      const kdFails = (o) => one(o, rx(cfg.resultRegex.failed)) + one(o, rx(cfg.resultRegex.errors ?? "$^"));
+      const resultOf = (o) => (tap(o) ? [...o.matchAll(/^\s*((?:not )?ok) \d+ - (.*?)\r?$/gm)].map((m) => `${m[1]} ${m[2]}`).sort().join("\n") : `${ranTests(o)}/${kdFails(o)}`);
+      const also = kdCommand && ((cwd) => { const r = runCmd(kdCommand, cwd), o = (r.stdout ?? "") + (r.stderr ?? ""); return { ran: ranTests(o) > 0, sig: resultOf(o) }; });
 
-      const plantedResult = runPlants(rowPlants, rowCommand, caughtBy);
+      const plantedResult = runPlants(rowPlants, rowCommand, caughtBy, ranTests, undefined, also);
       tdDone.add(row.id);
-      for (const p of plantedResult.planted) {
-        const noticed = p.caught;
+      const noticed = (p) => p.caught || Boolean(p.changed);
+      // The known-defect run could not be made or ran 0 tests: a plant the must-pass tests missed cannot be judged.
+      const kdUnrun = kdRow && plantedResult.control && !plantedResult.empty && !plantedResult.alsoRan && plantedResult.planted.some((p) => !p.caught);
+      if (plantedResult.empty) {
+        const where = plantedResult.empty === "control" ? "the control run in the temporary copy ran 0 tests"
+          : plantedResult.planted.filter((p) => p.empty).map((p) => `${p.change} at ${p.file}:${p.line} ran 0 tests`).join("; ");
+        notChecked(`the planted run executed no tests (${where}): the test command does not select the tests tagged ${row.tags.join(", ")}`);
+      } else if (kdUnrun) {
+        notChecked(`the limit is pinned by a known-defect test that could not be run (${row.kdTags.join(", ")}${kdCommand ? ": the known-defect run executed no tests" : ": knownDefect.tagFilter is not set"})`);
+      } else for (const p of plantedResult.planted) {
         testDesign.plants.planted++;
-        if (noticed) testDesign.plants.noticed++;
-        testDesign.planted.push({ id: row.id, file: p.file, line: p.line, change: p.change, noticed });
+        if (noticed(p)) testDesign.plants.noticed++;
+        testDesign.planted.push({ id: row.id, file: p.file, line: p.line, change: p.change, noticed: noticed(p), ...(!p.caught && p.changed ? { noticedBy: "known-defect" } : {}) });
       }
-      if (!plantedResult.control)
+      if (!plantedResult.empty && !plantedResult.control)
         add("run", "td-weak", "the boundary tests do not pass unchanged in a temporary copy of the work tree (tracked and new files; files that git ignores are not copied), so the planted changes cannot be judged. Make the tests independent of ignored files, or ask the human.", { ac: row.id });
-      else for (const p of plantedResult.planted) if (!p.caught)
+      else if (!plantedResult.empty && !kdUnrun) for (const p of plantedResult.planted) if (!noticed(p))
         add(`${p.file}:${p.line}`, "td-weak", `the boundary tests did not notice the planted change ${p.change}. The tests tagged ${row.tags.join(", ")} must pin the limit exactly: one test on the limit and one just past it.`, { ac: row.id });
       if (!plantedResult.restored)
         add("run", "mutation-restore", "after the planted changes the working tree is not byte-identical to the state before. A person must look at it (git status, git diff).");
