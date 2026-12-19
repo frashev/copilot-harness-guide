@@ -1007,7 +1007,25 @@ if (cfg.testDesign) {
     return { text, notNeeded: false, validNotNeeded: false, tags, invalid: tags.some((x) => !/^TD-[\w-]*\w$/.test(x)) };
   };
   const unknown = (ac, tags) => tags.some((tag) => !tdExists(ac, tag));
-  const limitRe = /\d|\b(at most|at least|maximum|minimum|up to|no more than|between|exactly|within)\b/i;
+  const limitRe = /\b(at most|at least|maximum|minimum|up to|no more than|between|exactly|within)\b/i;
+  // An HTTP status code is not a limit: a number 100..599 right after HTTP, status, return(s), get(s), with, response or
+  // code, alone in brackets "(200)", or right before "with status" / "response"; a list such as "400, 403 or 404" with one
+  // such member counts as a whole. A number followed by a unit ("with 200 characters") is never a status code.
+  const unitAfter = /^\s*(?:characters?|chars?|items?|digits?|letters?|words?|bytes?|[kmg]b|seconds?|secs?|minutes?|mins?|hours?|days?|weeks?|months?|years?|ms|cents?|eur|usd|euros?|dollars?|percent|%|times|attempts?|tries|requests?|entries|records?|rows?|lines?|users?|cards?|files?|pages?|results?|payments?)(?![a-z])/i;
+  const statusAt = (text) => {
+    const nums = [...text.matchAll(/\d+/g)].map((m) => ({ at: m.index, end: m.index + m[0].length, code: /^[1-5]\d\d$/.test(m[0]) && !unitAfter.test(text.slice(m.index + m[0].length)) }));
+    const said = ({ at, end }) => /\b(?:HTTP|status|returns?|gets?|with|response|code)\s*:?\s*$/i.test(text.slice(Math.max(0, at - 20), at))
+      || (/\(\s*$/.test(text.slice(0, at)) && /^\s*\)/.test(text.slice(end))) || /^\s*(?:with status|response)\b/i.test(text.slice(end));
+    const out = new Set();
+    for (let i = 0; i < nums.length;) {
+      let j = i;
+      while (j + 1 < nums.length && /^\s*(?:,\s*(?:and|or)?|and|or|\/)\s*$/i.test(text.slice(nums[j].end, nums[j + 1].at))) j++;
+      const list = nums.slice(i, j + 1);
+      if (list.some((n) => n.code && said(n))) for (const n of list) if (n.code) out.add(n.at);
+      i = j + 1;
+    }
+    return out;
+  };
   // The numbers of an AC in plant order: a number of a limit phrase ("at most 140", "between 1 and 140", "1 to 140",
   // "141 or more") first, largest first; then the other numbers, largest first. Only limit-phrase numbers have neighbours.
   const limitPhrases = [
@@ -1019,8 +1037,8 @@ if (cfg.testDesign) {
   const acNumbers = (text) => {
     const inPhrase = new Set();
     for (const re of limitPhrases) for (const m of text.matchAll(re)) for (let k = 1; k < m.length; k++) if (m[k]) inPhrase.add(m.indices[k][0]);
-    const limits = new Set(), others = new Set();
-    for (const m of text.matchAll(/\d+/g)) (inPhrase.has(m.index) ? limits : others).add(m[0]);
+    const limits = new Set(), others = new Set(), status = statusAt(text);
+    for (const m of text.matchAll(/\d+/g)) if (!status.has(m.index)) (inPhrase.has(m.index) ? limits : others).add(m[0]);
     const desc = (s) => [...s].sort((a, b) => Number(b) - Number(a));
     return { numbers: [...desc(limits), ...desc(others).filter((n) => !limits.has(n))], limitNumbers: limits };
   };
@@ -1035,7 +1053,7 @@ if (cfg.testDesign) {
     const rows = tableRows(tableFile);
     for (const id of ids) {
       const text = textById.get(id) ?? "";
-      const limit = limitRe.test(text), access = accessRe.test(text);
+      const limit = limitRe.test(text) || acNumbers(text).numbers.length > 0, access = accessRe.test(text);
       const row = rows.get(id);
       if (!row) {
         const rule = limit ? "td-boundary" : access ? "td-access" : "td-happy";

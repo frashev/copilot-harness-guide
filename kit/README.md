@@ -164,7 +164,7 @@ For each covered story the agent first writes `<dir>/<story-id>.md`, for example
 
 Here `AC-CARD-6-5` says "at most 140 characters" and `AC-CARD-6-6` says "only the owner can freeze the card". A cell holds TD tags (`TD-...`, separated by commas or spaces) or `not needed, because <reason>`. The reason must have at least 10 characters. Every listed TD tag must sit in the head of a real test that also carries the AC tag of that row. A TD tag in a comment, in a test body, or on a test with another AC tag does not count. Tags in a Playwright `describe` block do not count either.
 
-The check reads the AC text. A digit or a limit word (`at most`, `at least`, `maximum`, `minimum`, `up to`, `no more than`, `between`, `exactly`, `within`) makes it a limit AC. An access word (`only`, `owner`, `authorized` or `authorised`, `permission`, `role`, `admin`, `logged in`, `login`, `signed in`, `own`) makes it an access AC.
+The check reads the AC text. A number or a limit word (`at most`, `at least`, `maximum`, `minimum`, `up to`, `no more than`, `between`, `exactly`, `within`) makes it a limit AC. An HTTP status code is not such a number: a number from 100 to 599 right after `HTTP`, `status`, `return(s)`, `get(s)`, `with`, `response` or `code`, alone in brackets as in `accepted (200)`, or right before `with status` / `response`. A list such as `returns 400, 403 or 404` counts as a whole. A number with a unit stays a number (`at most 200 characters`, `with 300 characters`, `up to 500 items`). So `Freezing a FROZEN card returns 409` is not a limit AC: its boundary cell can say `not needed, because ...` without a person, and nothing is planted for it. An access word (`only`, `owner`, `authorized` or `authorised`, `permission`, `role`, `admin`, `logged in`, `login`, `signed in`, `own`) makes it an access AC.
 
 | Rule | Frozen example | Meaning |
 |---|---|---|
@@ -190,7 +190,7 @@ For example `TD AC-CARD-6-5 boundary`. The column is `boundary`, `negative` or `
 What is planted, in this order:
 
 1. The numbers of a limit phrase in the AC text, largest first: the number after `at most`, `at least`, `maximum`, `minimum`, `up to`, `no more than`, `exactly` or `within`, both numbers of `between N and M` and `N to M`, and `N or more` / `N or fewer` / `N or less` (one word may stand between, as in `141 characters or more`).
-2. The other numbers of the AC, largest first.
+2. The other numbers of the AC, largest first. Status codes (see above) are never planted.
 
 For each number its occurrences in a comparison (`<`, `<=`, `>`, `>=`, `==`, `!=`) come first, then its other occurrences. A limit-phrase number also counts when the code writes the same limit with the neighbour value: for `at most 140` the check also plants the `141` of `x < 141`, `x >= 141`, `141 > x` or `141 <= x` (`141 -> 142`), and for `at least 1` the `0` of `x > 0` or `x <= 0`. A neighbour outside such a comparison is not planted. So `1 to 140` plants `140` first, and a small number cannot take all 3 plants while a larger limit number of the AC is in the code.
 
@@ -204,7 +204,7 @@ test design: 3 row(s) checked; planted changes: 1 planted, 1 noticed; not checke
 
 The same data is in `testDesign` in `.work/CI-RESULT.json` (`rows`, `plants`, `planted`, `notChecked`).
 
-**Cost and limits.** The planted check adds one control run and up to 3 test runs per limit AC. Only integer literals are planted. After the limit numbers, the remaining plants can still land on a small number (such as `1`) on a line that has nothing to do with the AC; a boundary test cannot notice such a change. Any digit makes an AC a limit AC, also a status code or another number that is not really a limit. The search is literal: a number calculated from constants or stored in ignored files is not found. The static table check cannot judge whether a test design is good; it only checks that the planned tests exist and that the boundary tests notice the small planted change.
+**Cost and limits.** The planted check adds one control run and up to 3 test runs per limit AC. Only integer literals are planted. After the limit numbers, the remaining plants can still land on a small number (such as `1`) on a line that has nothing to do with the AC; a boundary test cannot notice such a change. Any number that is not a status code makes an AC a limit AC, also a sample value that is not really a limit (`a payment of 1250 returns 201`). The status code reading is a fixed word list: a status code in other words (`the answer is 409`) still counts as a number. The search is literal: a number calculated from constants or stored in ignored files is not found. The static table check cannot judge whether a test design is good; it only checks that the planned tests exist and that the boundary tests notice the small planted change.
 
 ## Install into a repo
 Copy `common/*` and the stack folder (`typescript-playwright/*`, `typescript-cypress/*`, `java/*` or `node-dev/*`) into the repo root. Result:

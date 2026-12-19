@@ -3482,3 +3482,34 @@ test("test design, fix 2: a limit written as a comparison with the neighbour val
     assert.deepEqual(tdPlantsOf(r), [`${change} @4`], r.out);
   }
 });
+
+// Fix 3 (a decision, kept in its own commit): an HTTP status code in the AC text is not a limit.
+const tdStatusTest = (id, name) => [`@${id} @TD-${id.slice(3)}-h1`, name, 'assert.equal(typeof freeze, "function");'];
+const tdPlainRow = (id) => ({ [id]: [`TD-${id.slice(3)}-h1`, "not needed, because a status code is no limit", "not needed, because the status is the only input", "not needed, because the rule has no access part"] });
+
+test("test design, fix 3: an AC with only status codes (returns 409; returns 400, 403 or 404) is no limit AC; 'at most 200 characters' and '300 characters or more' still are", (t) => {
+  const story = TD_STORY.replace("at most 140 characters", "at most 200 characters")
+    + "AC-CARD-6-8 Freezing a FROZEN card returns 409.\n"
+    + "AC-CARD-6-9 Freezing a closed card gets HTTP 422 with status CLOSED; a missing header returns 400, 403 or 404.\n"
+    + "AC-CARD-6-10 A note with 300 characters or more returns 400.\n";
+  const p = tdProject(t, { story });
+  const tests = tdTests(TD_T.h5, TD_T.h6, TD_T.n6, TD_T.s6, TD_T.h7,
+    tdStatusTest("AC-CARD-6-8", "freezing a frozen card"), tdStatusTest("AC-CARD-6-9", "freezing a closed card"), tdStatusTest("AC-CARD-6-10", "a long note"));
+  p.work(tests, tdTable({ ...tdCells("AC-CARD-6-5", { 1: "not needed, because the server checks the length" }),
+    ...tdPlainRow("AC-CARD-6-8"), ...tdPlainRow("AC-CARD-6-9"), ...tdPlainRow("AC-CARD-6-10") }));
+  const r = p.quick();
+  assert.deepEqual(rules(r), ["td-not-needed", "td-not-needed"], JSON.stringify(r.findings));
+  assert.deepEqual(r.findings.map((f) => f.id).sort(), ["TD AC-CARD-6-10 boundary", "TD AC-CARD-6-5 boundary"], JSON.stringify(r.findings));
+});
+
+test("test design, fix 3: '1 to 140 ... accepted (200) ... 141 or more returns 400' is still a limit AC with two boundary tags; 200 and 400 are never planted", (t) => {
+  const story = TD_STORY.replace("The freeze reason has at most 140 characters.", "A reason is 1 to 140 characters long. Exactly 140 is accepted (200). 141 or more returns 400.");
+  const product = TD_PRODUCT.replace("reason.length > MAX_REASON", "reason.length < 1 || reason.length > MAX_REASON");
+  const p = tdPlantProject(t, { story, product });
+  const r = p.verdict();
+  assert.deepEqual(tdPlantsOf(r), ["140 -> 141 @1", "1 -> 2 @5"], r.out);
+  p.work(null, tdTable(tdCells("AC-CARD-6-5", { 1: "not needed, because the server checks the length" })));
+  assert.deepEqual(rules(p.quick()), ["td-not-needed"]);
+  p.work(null, tdTable(tdCells("AC-CARD-6-5", { 1: "TD-CARD-6-5-b1" })));
+  assert.deepEqual(rules(p.quick()), ["td-boundary"]);
+});
