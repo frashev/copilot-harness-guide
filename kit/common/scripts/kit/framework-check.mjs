@@ -1182,20 +1182,25 @@ const MUTATIONS = [
 // the current product), so a stopped check or a test that writes files cannot change the real working tree. The copy
 // must pass the tests unchanged first (control run): else a failure there would count as a caught change.
 // Run already prepared plants one at a time in a temporary copy. The real work tree is never written.
-const runPlants = (planted, command, caughtBy, files = [...new Set(planted.map((p) => p.file))]) => {
+// A run that executed no test (ranTests = 0) proves nothing: the result says "empty" ("control" or "plant"), never a
+// passed control or a missed change.
+const runPlants = (planted, command, caughtBy, ranTests, files = [...new Set(planted.map((p) => p.file))]) => {
   const original = new Map(files.map((f) => [f, readFileSync(f)]));
   const tree = () => git("status", "--porcelain=v1", "-z", "--untracked-files=all") + "\0" + git("diff", "--binary", "--no-ext-diff", "--no-color");
   const before = tree();
   const copyRun = (work) => { try { return inCopy(work, false); } catch { return false; } };
+  let empty = null;
   const control = !planted.length || copyRun((cwd) => {
     const c = runCmd(command, cwd), cout = (c.stdout ?? "") + (c.stderr ?? "");
+    if (!caughtBy(cout) && !ranTests(cout)) { empty = "control"; return true; }
     if (c.status !== 0 || caughtBy(cout)) return false;
     for (const p of planted) {
       const at = join(cwd, p.file);
       try {
         writeFileSync(at, p.text);
-        const r = runCmd(command, cwd);
-        p.caught = caughtBy((r.stdout ?? "") + (r.stderr ?? ""));
+        const r = runCmd(command, cwd), out = (r.stdout ?? "") + (r.stderr ?? "");
+        p.caught = caughtBy(out);
+        if (!p.caught && !ranTests(out)) { p.empty = true; empty ??= "plant"; }
       } finally {
         writeFileSync(at, original.get(p.file));
       }
@@ -1203,9 +1208,9 @@ const runPlants = (planted, command, caughtBy, files = [...new Set(planted.map((
     return true;
   });
   const restored = [...original].every(([f, bytes]) => existsSync(f) && readFileSync(f).equals(bytes)) && tree() === before;
-  return { planted: planted.map(({ text, caught = false, ...p }) => ({ ...p, caught })), restored, control };
+  return { planted: planted.map(({ text, caught = false, ...p }) => ({ ...p, caught })), restored, control, empty };
 };
-const plantChanges = (files, command, caughtBy) => {
+const plantChanges = (files, command, caughtBy, ranTests) => {
   const planted = [];
   for (const m of MUTATIONS) for (const f of files) {
     const text = readFileSync(f).toString("utf8"), hit = m.find(strip(text, f, true, true));
@@ -1214,7 +1219,7 @@ const plantChanges = (files, command, caughtBy) => {
       text: text.slice(0, hit.at) + hit.to + text.slice(hit.at + hit.from.length) });
     break;
   }
-  return runPlants(planted, command, caughtBy, files);
+  return runPlants(planted, command, caughtBy, ranTests, files);
 };
 
 if (productChanged && !specs.length)
@@ -1320,6 +1325,11 @@ if ((flag("--run") || flag("--repeat")) && (specs.length || stepsChanged || full
   // a cancel or a test process that ended early. A runner exit code alone does not count.
   const codeFailures = (o) => (o.match(/^[ \t]*---\r?\n[\s\S]*?^[ \t]*\.\.\.\r?$/gm) ?? []).filter((b) => /failureType: 'testCodeFailure'/.test(b) && !/^\s*exitCode:/m.test(b)).length;
   const caughtBy = (o) => (tap(o) ? codeFailures(o) : one(o, rx(cfg.resultRegex.failed)) + one(o, rx(cfg.resultRegex.errors ?? "$^"))) > 0;
+  // Tests that really ran: passed + failed + errors, or (Maven: "Tests run" is the total) the total minus the skipped ones.
+  const ranTests = (o) => {
+    const n = (k) => one(o, rx(cfg.resultRegex[k] ?? "$^"));
+    return cfg.resultRegex.passedIsTotal ? n("passed") - n("skipped") : n("passed") + n("failed") + n("errors");
+  };
   if (fullSuite && tap(out)) {
     const ran = new Set([...out.matchAll(/^\s*(?:not )?ok \d+ - (.*?)(\s+# (?:SKIP|TODO)\b.*)?\r?$/gm)].filter((m) => !m[2]).map((m) => m[1].replace(/\\(.)/g, "$1")));
     const told = new Set(findings.filter((x) => ["test-deleted", "ac-tag-removed", "assertion-changed"].includes(x.rule)).map((x) => x.file));
@@ -1331,10 +1341,12 @@ if ((flag("--run") || flag("--repeat")) && (specs.length || stepsChanged || full
   // with fewer plantable changes all but one, at least 1.
   if (fullSuite && specs.length && !findings.some((f) => f.rule === "pin-first" || f.rule === "fresh-run")) {
     const targets = changedSet.filter((f) => isProduct(f) && (cfg.codeExtensions ?? []).some((e) => f.endsWith(e))).sort();
-    const { planted, restored, control } = plantChanges(targets, command(1).concat(kd?.excludeArgs ?? []), caughtBy);
+    const { planted, restored, control, empty } = plantChanges(targets, command(1).concat(kd?.excludeArgs ?? []), caughtBy, ranTests);
     const caught = planted.filter((p) => p.caught).length, required = planted.length >= 3 ? 2 : Math.max(1, planted.length - 1);
     run.mutations = { planted, caught, required };
-    if (!control)
+    if (empty)
+      add("run", "pin-weak", `the planted run executed no tests (${empty === "control" ? "the control run in a temporary copy of the work tree" : planted.filter((p) => p.empty).map((p) => `${p.file}:${p.line} ${p.kind} (${p.change})`).join("; ")}), so the planted changes cannot be judged. The test command must select and run the tests in that copy (tracked and new files; files that git ignores are not copied). Fix the selection, or ask the human.`);
+    else if (!control)
       add("run", "pin-weak", "the tests do not pass unchanged in a temporary copy of the work tree (tracked and new files; files that git ignores are not copied), so the planted changes cannot be judged. Make the tests independent of ignored files, or ask the human.");
     else if (caught < required)
       add("run", "pin-weak", `the tests caught ${caught} of ${planted.length} small planted change(s) in the changed product files; at least ${required} must make them fail. ${planted.length ? planted.map((p) => `${p.file}:${p.line} ${p.kind} (${p.change}) ${p.caught ? "caught" : "missed"}`).join("; ") + "." : "No change could be planted (no binary + or -, no < or >, no number above 1 in the changed code)."} Pin the present behaviour with exact values, also at the edges.`);
@@ -1390,23 +1402,28 @@ if ((flag("--run") || flag("--repeat")) && (specs.length || stepsChanged || full
       let rowCommand = commandFor(toFiles(specFiles), false, 1).concat(kd?.excludeArgs ?? []);
       const escRe = (x) => x.replace(/[^\w-]/g, (c) => "\\" + c).replace(/-/g, "\\-");
       const tagsRe = `(?<![\\w-])(?:${row.tags.map(escRe).join("|")})(?![\\w-])`;
-      if (Array.isArray(cfg.tagFilter)) rowCommand = rowCommand.concat(cfg.tagFilter.map((a) => String(a).split("{tagsRe}").join(tagsRe)));
+      // {tagsRe}: a regular expression for the row's TD tags; {tags}: the TD tags joined with "|" (a JUnit 5 tag expression).
+      if (Array.isArray(cfg.tagFilter)) rowCommand = rowCommand.concat(cfg.tagFilter.map((a) => String(a).split("{tagsRe}").join(tagsRe).split("{tags}").join(row.tags.join("|"))));
       else if (nodeTest) {
         const at = rowCommand.indexOf("--test");
         if (at >= 0) rowCommand.splice(at + 1, 0, `--test-name-pattern=${tagsRe}`);
       }
 
-      const plantedResult = runPlants(rowPlants, rowCommand, caughtBy);
+      const plantedResult = runPlants(rowPlants, rowCommand, caughtBy, ranTests);
       tdDone.add(row.id);
-      for (const p of plantedResult.planted) {
+      if (plantedResult.empty) {
+        const where = plantedResult.empty === "control" ? "the control run in the temporary copy ran 0 tests"
+          : plantedResult.planted.filter((p) => p.empty).map((p) => `${p.change} at ${p.file}:${p.line} ran 0 tests`).join("; ");
+        notChecked(`the planted run executed no tests (${where}): the test command does not select the tests tagged ${row.tags.join(", ")}`);
+      } else for (const p of plantedResult.planted) {
         const noticed = p.caught;
         testDesign.plants.planted++;
         if (noticed) testDesign.plants.noticed++;
         testDesign.planted.push({ id: row.id, file: p.file, line: p.line, change: p.change, noticed });
       }
-      if (!plantedResult.control)
+      if (!plantedResult.empty && !plantedResult.control)
         add("run", "td-weak", "the boundary tests do not pass unchanged in a temporary copy of the work tree (tracked and new files; files that git ignores are not copied), so the planted changes cannot be judged. Make the tests independent of ignored files, or ask the human.", { ac: row.id });
-      else for (const p of plantedResult.planted) if (!p.caught)
+      else if (!plantedResult.empty) for (const p of plantedResult.planted) if (!p.caught)
         add(`${p.file}:${p.line}`, "td-weak", `the boundary tests did not notice the planted change ${p.change}. The tests tagged ${row.tags.join(", ")} must pin the limit exactly: one test on the limit and one just past it.`, { ac: row.id });
       if (!plantedResult.restored)
         add("run", "mutation-restore", "after the planted changes the working tree is not byte-identical to the state before. A person must look at it (git status, git diff).");

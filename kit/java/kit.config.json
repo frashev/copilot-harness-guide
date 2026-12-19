@@ -110,6 +110,10 @@
     "from": "^.*/(\\w+)\\.java$",
     "to": "$1"
   },
+  "tagFilter": [
+    "-Dtest=",
+    "-Dgroups={tags}"
+  ],
   "repeatFlag": null,
   "resultRegex": {
     "passed": "Tests run: (\\d+)",
