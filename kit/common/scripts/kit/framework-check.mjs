@@ -1008,6 +1008,22 @@ if (cfg.testDesign) {
   };
   const unknown = (ac, tags) => tags.some((tag) => !tdExists(ac, tag));
   const limitRe = /\d|\b(at most|at least|maximum|minimum|up to|no more than|between|exactly|within)\b/i;
+  // The numbers of an AC in plant order: a number of a limit phrase ("at most 140", "between 1 and 140", "1 to 140",
+  // "141 or more") first, largest first; then the other numbers, largest first. Only limit-phrase numbers have neighbours.
+  const limitPhrases = [
+    /\b(?:at most|at least|maximum(?:\s+of)?|minimum(?:\s+of)?|up to|no more than|exactly|within)\s+(\d+)/gid,
+    /\bbetween\s+(\d+)\s+and\s+(\d+)/gid,
+    /(?<![\w.])(\d+)\s+to\s+(\d+)(?![\w.])/gid,
+    /(?<![\w.])(\d+)(?:\s+[a-z]+)?\s+or\s+(?:more|fewer|less)\b/gid,
+  ];
+  const acNumbers = (text) => {
+    const inPhrase = new Set();
+    for (const re of limitPhrases) for (const m of text.matchAll(re)) for (let k = 1; k < m.length; k++) if (m[k]) inPhrase.add(m.indices[k][0]);
+    const limits = new Set(), others = new Set();
+    for (const m of text.matchAll(/\d+/g)) (inPhrase.has(m.index) ? limits : others).add(m[0]);
+    const desc = (s) => [...s].sort((a, b) => Number(b) - Number(a));
+    return { numbers: [...desc(limits), ...desc(others).filter((n) => !limits.has(n))], limitNumbers: limits };
+  };
   const accessRe = /\b(only|owners?|(?:un)?authori[sz]ed|permissions?|roles?|admins?|logged in|log ?in|sign(?:ed)? in)\b|\bown\s/i;
 
   for (const [story, ids] of clearByStory) {
@@ -1072,7 +1088,7 @@ if (cfg.testDesign) {
         const tags = cells.boundary.tags;
         tdEligible.push({
           id, tags,
-          numbers: [...new Set(text.match(/\d+/g) ?? [])],
+          ...acNumbers(text),
           specFiles: [...new Set(tags.flatMap((tag) => filesOf(id, tag)))].sort(),
         });
       }
@@ -1378,22 +1394,34 @@ if ((flag("--run") || flag("--repeat")) && (specs.length || stepsChanged || full
         .filter((f) => existsSync(f) && inScope(f) && !isSpec(f) && !f.startsWith(storiesDir)
           && !(f === tdDir || f.startsWith(tdDir + "/")) && matchesProduct(f))
         .sort();
-      const rowPlants = [];
-      for (const f of productFiles) {
-        const text = readFileSync(f, "utf8");
-        if (text.includes("\0")) continue;
-        const stripped = strip(text, f, true, true);
-        for (const N of row.numbers) {
-          const re = new RegExp(`(?<![\\w$.])${N}(?![\\w$]|\\.\\d)`, "g");
-          for (const m of stripped.matchAll(re)) {
-            const to = String(Number(N) + 1);
-            rowPlants.push({ file: f, line: text.slice(0, m.index).split("\n").length, kind: "number-plus-one", change: `${N} -> ${to}`,
-              text: text.slice(0, m.index) + to + text.slice(m.index + N.length) });
-            if (rowPlants.length === 3) break;
-          }
-          if (rowPlants.length === 3) break;
-        }
+      // Per number of the AC (in plant order): its occurrences in a comparison first, then its other occurrences, then
+      // (limit-phrase numbers only) the neighbour N+1 or N-1 in a comparison that means the same limit:
+      // "at most 140" is also "x < 141", "x >= 141" (rejected), "141 > x" or "141 <= x".
+      const sources = productFiles.map((f) => ({ f, text: readFileSync(f, "utf8") })).filter((x) => !x.text.includes("\0"))
+        .map((x) => ({ ...x, stripped: strip(x.text, x.f, true, true) }));
+      const opBefore = (s, at) => s.slice(Math.max(0, at - 40), at).trimEnd().match(/(?:^|[^<>=!-])(<=?|>=?)$/)?.[1];
+      const opAfter = (s, end) => s.slice(end, end + 40).trimStart().match(/^(<=?|>=?)(?![<>=])/)?.[1];
+      const compared = (s, at, end) => Boolean(opBefore(s, at) || opAfter(s, end))
+        || /[=!]=$/.test(s.slice(Math.max(0, at - 40), at).trimEnd()) || /^[=!]=/.test(s.slice(end, end + 40).trimStart());
+      const occurrences = (N) => {
+        const found = (V, keep) => { for (const x of sources) for (const m of x.stripped.matchAll(new RegExp(`(?<![\\w$.])${V}(?![\\w$]|\\.\\d)`, "g"))) keep(x, m.index, m.index + V.length, V); };
+        const inCompare = [], plain = [], near = [];
+        found(N, (x, at, end, V) => (compared(x.stripped, at, end) ? inCompare : plain).push({ x, at, V }));
+        if (row.limitNumbers.has(N)) for (const [V, before, after] of [[Number(N) + 1, ["<", ">="], [">", "<="]], [Number(N) - 1, [">", "<="], ["<", ">="]]])
+          if (V >= 0) found(String(V), (x, at, end, v) => { if (before.includes(opBefore(x.stripped, at)) || after.includes(opAfter(x.stripped, end))) near.push({ x, at, V: v }); });
+        return [...inCompare, ...plain, ...near];
+      };
+      const rowPlants = [], used = new Set();
+      for (const N of row.numbers) {
         if (rowPlants.length === 3) break;
+        for (const { x, at, V } of occurrences(N)) {
+          if (rowPlants.length === 3) break;
+          if (used.has(`${x.f}\0${at}`)) continue;
+          used.add(`${x.f}\0${at}`);
+          const to = String(Number(V) + 1);
+          rowPlants.push({ file: x.f, line: x.text.slice(0, at).split("\n").length, kind: "number-plus-one", change: `${V} -> ${to}`,
+            text: x.text.slice(0, at) + to + x.text.slice(at + V.length) });
+        }
       }
       if (!rowPlants.length) { notChecked(`the number(s) ${row.numbers.join(", ")} were not found under productPaths`); continue; }
 
