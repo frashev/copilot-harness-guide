@@ -139,6 +139,64 @@ Allowed: new pinning tests that pass on the old and the new code, a new structur
 
 For a lab run with `kit/work-laptop/tools/run-once.mjs`, add `--refactoring` to a `--stack node-dev` run: the copied `kit.config.json` gets `refactoring` (with the paths of `development`, which is removed) before the base commit of the work copy, the judge uses the same config, and the prompt asks to pin the behavior first.
 
+## Test design check
+
+The test design check is opt-in. A person switches it on in `kit.config.json` on the target branch before work starts:
+
+```json
+{
+  "testDesign": {
+    "dir": "test-design",
+    "productPaths": ["src"]
+  }
+}
+```
+
+`testDesign.dir` is required. `testDesign.productPaths` is optional and is used only by the planted-limit check. The config is protected, and CI reads it from the base branch. A change cannot switch the check on or off itself. A broken value is a `config` finding and exit 2, never a silent "off".
+
+For each covered story the agent first writes `<dir>/<story-id>.md`, for example `test-design/CARD-6.md`. The file holds one row per clear AC. A vague AC needs no row; it still follows the vague-AC rule.
+
+| AC | happy | boundary | negative | security |
+|---|---|---|---|---|
+| AC-CARD-6-5 | TD-CARD-6-5-h1 | TD-CARD-6-5-b1, TD-CARD-6-5-b2 | not needed, because the length is the only input | not needed, because the length rule has no access part |
+| AC-CARD-6-6 | TD-CARD-6-6-h1 | not needed, because this rule has no limit | TD-CARD-6-6-n1 | TD-CARD-6-6-s1 |
+| AC-CARD-6-7 | TD-CARD-6-7-h1 | not needed, because the text has no limit | not needed, because the text shows after any freeze | not needed, because the text holds no secret |
+
+Here `AC-CARD-6-5` says "at most 140 characters" and `AC-CARD-6-6` says "only the owner can freeze the card". A cell holds TD tags (`TD-...`, separated by commas or spaces) or `not needed, because <reason>`. The reason must have at least 10 characters. Every listed TD tag must sit in the head of a real test that also carries the AC tag of that row. A TD tag in a comment, in a test body, or on a test with another AC tag does not count. Tags in a Playwright `describe` block do not count either.
+
+The check reads the AC text. A digit or a limit word (`at most`, `at least`, `maximum`, `minimum`, `up to`, `no more than`, `between`, `exactly`, `within`) makes it a limit AC. An access word (`only`, `owner`, `authorized` or `authorised`, `permission`, `role`, `admin`, `logged in`, `login`, `signed in`, `own`) makes it an access AC.
+
+| Rule | Frozen example | Meaning |
+|---|---|---|
+| `td-missing` | - | A covered story has clear ACs but no table file. |
+| `td-happy` | - | The happy cell is empty, invalid, says `not needed`, or names a TD tag that no test of this AC carries. A missing row of a plain AC uses this rule too. |
+| `td-boundary` | A | A limit AC has no row, fewer than two boundary tags, an invalid cell, or tags that do not exist on tests of this AC. Boundary tests must include the limit and just past it. |
+| `td-access` | B | An access AC has no row, or its negative and security cells do not name existing tests. Both sides are needed: for example another user and no login. |
+| `td-not-needed` | C | A required boundary, negative or security cell has a valid `not needed` reason, but no person approved it. |
+| `td-weak` | D | The boundary tests do not notice a planted change of the limit. |
+| `td-cell` | - | A cell that is not required for this AC is empty, invalid, or names an unknown TD tag. Use a valid reason or existing tags. |
+| - | ALLOWED | Every clear AC has its row, every listed TD tag exists with its AC tag, the fresh run is green, and the planted limit change is noticed. |
+
+Only a person can approve a required `not needed` cell. The person adds one exact line to `stories/approved-exceptions.md` on the base branch:
+
+```text
+TD <AC-id> <column>
+```
+
+For example `TD AC-CARD-6-5 boundary`. The column is `boundary`, `negative` or `security`. The agent never edits that file. Without the line the finding is `td-not-needed`; when nothing else is open, CI and the stop gate end as `needs-human` (exit 3 in CI). The human can approve the line or ask for the missing test.
+
+**Planted limits (`td-weak`).** For a limit AC with a clean boundary cell, the check looks for the integers of the AC text in product files under `testDesign.productPaths`. Comments and strings are blanked first. It plants `N -> N+1`, one occurrence at a time, at most 3 per AC, in a temporary copy of the work tree. The copy must pass unchanged first. Then only the spec files that hold the boundary-tagged tests run. With `node --test`, the check adds `--test-name-pattern` for the row's TD tags. Otherwise a stack can define `tagFilter` in `kit.config.json` as command arguments; `{tagsRe}` is replaced by the tag expression. Without either mechanism the files run whole. A change counts as noticed only when a test fails; a timeout never counts. The copied files are restored after each plant, and the real tree is compared byte for byte.
+
+A row is `not checked by a planted change` when `testDesign.productPaths` is not set, the fresh run is red, the AC numbers are not found, or no test run happened. This is information, not a finding. CI prints it in the summary:
+
+```text
+test design: 3 row(s) checked; planted changes: 1 planted, 1 noticed; not checked by a planted change: none
+```
+
+The same data is in `testDesign` in `.work/CI-RESULT.json` (`rows`, `plants`, `planted`, `notChecked`).
+
+**Cost and limits.** The planted check adds one control run and up to 3 test runs per limit AC. Only integer literals are planted. Any digit makes an AC a limit AC, also a status code or another number that is not really a limit. The search is literal: a number calculated from constants or stored in ignored files is not found. The static table check cannot judge whether a test design is good; it only checks that the planned tests exist and that the boundary tests notice the small planted change.
+
 ## Install into a repo
 Copy `common/*` and the stack folder (`typescript-playwright/*`, `typescript-cypress/*`, `java/*` or `node-dev/*`) into the repo root. Result:
 ```
@@ -180,7 +238,7 @@ What the command does:
 |---|---|---|
 | 0 | `passed` | No findings. The changed tests ran and passed. |
 | 1 | `failed` | Findings: for example a weakened assertion, 0 tests run, a failed or flaky test, a changed human-owned file. |
-| 3 | `needs-human` | Every open finding waits on a person: a known-defect id that no person approved yet, or a vague acceptance criterion (no number, no exact text in the story) that has no test. The result file lists the ids and what the person must do for each (`waiting`). Still red. Any other finding in the mix gives `failed`. |
+| 3 | `needs-human` | Every open finding waits on a person: a known-defect id that no person approved yet, a vague acceptance criterion (no number, no exact text in the story) that has no test, or an unapproved test-design `not needed` cell. The result file lists the ids and what the person must do for each (`waiting`). Still red. Any other finding in the mix gives `failed`. |
 | 2 | (no result file) | No verdict: unknown base, or wrong usage. Still red. |
 
 | | Azure DevOps version | Plain local version |
@@ -231,7 +289,7 @@ A review of the development and refactoring modes found 9 verification gaps and 
 ### Rule `retry-exact` (17.12)
 Found in a real run: asked for an exact count, the agent wrapped "create a record, then compare" in a retry, so a later try could hide a wrong count, and the gate passed it. Now rejected in all stacks: a retry block (`expect.poll`, `toPass`, Awaitility `until` / `untilAsserted`, a Cypress `should` callback, a `retry...` / `eventually...` helper) that also changes data, and a loop that acts and asserts inside `try/catch`. Still fine: a poll that only reads, auto-waiting checks, a data-driven loop. Turn off with `"retryExact": false`. Limit: data changes are recognised by method name (create, post, put, patch, delete, remove, insert, save, submit, send, `cy.request`).
 
-`node --test kit/tests/kit.test.mjs` builds small temp repos and checks that each rule fires and that a clean change passes (161 tests).
+`node --test kit/tests/kit.test.mjs` builds small temp repos and checks that each rule fires and that a clean change passes (173 tests).
 
 See `LAB-RESULTS.md` for every run with numbers.
 

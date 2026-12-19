@@ -20,6 +20,7 @@
 //    Result file for the human: .work/GATE-RESULT.json  { status: "passed" | "failed" | "needs-human", ... }.
 //  - Fail closed (review of the hardening): when the state folder cannot be written, the pre hook denies every tool
 //    call and the stop gate reports FAILED; when the trusted copy of the check cannot be written, the stop gate blocks.
+//  - "Needs a person" also covers test-design "not needed" cells: a TD <AC-id> <column> approval line is human-owned.
 // Log: .work/gate-log.jsonl (local evidence; not committed).
 import { readFileSync, appendFileSync, existsSync, writeFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -204,6 +205,15 @@ if (mode === "stop") {
     result({ status: "needs-human", ids, file, findings });
     log({ allow: "needs-human", ids });
     reply({ systemMessage: `Quality gate: NEEDS A PERSON (not done). Everything else is clean, but these known-defect ids are not approved yet: ${ids.join(", ")}. Tell the human exactly this: "Add each id on its own line to ${file}, commit it, then run: node scripts/kit/quality-gate.mjs reset". Do not edit that file yourself and do not say done. Result: .work/GATE-RESULT.json (needs-human).` });
+  }
+
+  if (findings.every((f) => f.rule === "known-defect-unapproved" || f.rule === "td-not-needed")) {
+    const ids = [...new Set(findings.map((f) => f.id).filter(Boolean))];
+    const file = `${(baseCfg ?? cfg).approvedFile ?? `${(baseCfg ?? cfg).storiesDir ?? "stories/"}approved-exceptions.md`}`;
+    dropState(counterFile);
+    result({ status: "needs-human", ids, file, findings });
+    log({ allow: "needs-human", ids });
+    reply({ systemMessage: `Quality gate: NEEDS A PERSON (not done). Everything else is clean, but these approval lines are missing: ${ids.join(", ")}. Tell the human exactly this: "Add each line on its own line to ${file}, commit it, then run: node scripts/kit/quality-gate.mjs reset. If a line should not be approved, ask for the missing test instead." Do not edit that file yourself and do not say done. Result: .work/GATE-RESULT.json (needs-human).` });
   }
 
   result({ status: "failed", attempt: n + 1, stopAllowed: n >= 3 || !stateOk, findings });

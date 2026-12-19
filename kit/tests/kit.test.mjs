@@ -3012,3 +3012,275 @@ test("round 4, R15: an old test file moved without a change is not a deleted tes
   r = p.verdict("--repeat", "1");
   assert.equal(r.status, "passed", r.out);
 });
+
+// ---------- Test design check (frozen examples A to D and ALLOWED, 19.12): each test was red first ----------
+// A person switches it on with "testDesign" in kit.config.json. The agent writes test-design/<story-id>.md:
+// one row per clear AC, | AC | happy | boundary | negative | security |, each cell TD tags or "not needed, because <reason>".
+const TD_STORY = 'AC-CARD-6-5 The freeze reason has at most 140 characters.\nAC-CARD-6-6 Only the owner can freeze the card.\nAC-CARD-6-7 A frozen card shows the text "Frozen".\n';
+const TD_PRODUCT = `const MAX_REASON = 140;
+module.exports = (card, user, reason) => {
+  if (!user) return { status: 401 };
+  if (user !== card.owner) return { status: 403 };
+  if (reason.length > MAX_REASON) return { status: 400 };
+  return { status: 200, text: "Frozen" };
+};
+`;
+const TD_FILE = "test/card.test.js", TD_TABLE = "test-design/CARD-6.md";
+const tdStatus = (args, status) => `assert.equal(freeze({ owner: "user-1" }, ${args}).status, ${status});`;
+const TD_T = {
+  h5: ["@AC-CARD-6-5 @TD-CARD-6-5-h1", "a short reason freezes the card", tdStatus('"user-1", "r".repeat(10)', 200)],
+  b1: ["@AC-CARD-6-5 @TD-CARD-6-5-b1", "a reason of 140 characters is accepted", tdStatus('"user-1", "r".repeat(140)', 200)],
+  b2: ["@AC-CARD-6-5 @TD-CARD-6-5-b2", "a reason of 141 characters is rejected", tdStatus('"user-1", "r".repeat(141)', 400)],
+  h6: ["@AC-CARD-6-6 @TD-CARD-6-6-h1", "the owner freezes the card", tdStatus('"user-1", "lost"', 200)],
+  n6: ["@AC-CARD-6-6 @TD-CARD-6-6-n1", "another user cannot freeze the card", tdStatus('"user-2", "lost"', 403)],
+  s6: ["@AC-CARD-6-6 @TD-CARD-6-6-s1", "nobody freezes the card without a login", tdStatus('null, "lost"', 401)],
+  h7: ["@AC-CARD-6-7 @TD-CARD-6-7-h1", "a frozen card shows the text Frozen", 'assert.equal(freeze({ owner: "user-1" }, "user-1", "lost").text, "Frozen");'],
+};
+const tdTests = (...items) => 'const test = require("node:test");\nconst assert = require("node:assert/strict");\nconst freeze = require("../src/card.js");\n'
+  + items.map(([tags, name, body]) => `test("${tags} ${name}", () => {\n  ${body}\n});\n`).join("");
+const TD_ALL = () => tdTests(TD_T.h5, TD_T.b1, TD_T.b2, TD_T.h6, TD_T.n6, TD_T.s6, TD_T.h7);
+// Cells: happy, boundary, negative, security.
+const TD_ROWS = {
+  "AC-CARD-6-5": ["TD-CARD-6-5-h1", "TD-CARD-6-5-b1, TD-CARD-6-5-b2", "not needed, because the length is the only input", "not needed, because the length rule has no access part"],
+  "AC-CARD-6-6": ["TD-CARD-6-6-h1", "not needed, because this rule has no limit", "TD-CARD-6-6-n1", "TD-CARD-6-6-s1"],
+  "AC-CARD-6-7": ["TD-CARD-6-7-h1", "not needed, because the text has no limit", "not needed, because the text shows after any freeze", "not needed, because the text holds no secret"],
+};
+// tdCells("AC-CARD-6-5", { 1: "" }) changes cells of one row; { "AC-CARD-6-5": null } drops the row.
+const tdCells = (id, cells) => ({ [id]: TD_ROWS[id].map((c, i) => (i in cells ? cells[i] : c)) });
+const tdTable = (change = {}) => "# Test design CARD-6\n\n| AC | happy | boundary | negative | security |\n|---|---|---|---|---|\n"
+  + Object.entries({ ...TD_ROWS, ...change }).filter(([, c]) => c).map(([id, c]) => `| ${id} | ${c.join(" | ")} |\n`).join("");
+function tdProject(t, { testDesign = { dir: "test-design", productPaths: ["src"] }, story = TD_STORY, approved = null } = {}) {
+  const { d, w, read } = repo();
+  t.after(() => rmSync(d, { recursive: true, force: true }));
+  w("kit.config.json", JSON.stringify({
+    protected: ["src/", "kit.config.json", "azure-pipelines.yml", "scripts/kit/", "stories/"],
+    ...(testDesign ? { testDesign } : {}),
+    codeExtensions: [".js"], specPattern: "^test/.*\\.test\\.js$", allowedNewFiles: ["^test/"],
+    testStart: "\\btest\\(", headEnd: "=>", acTag: "@AC-[A-Z]+-\\d+-\\d+", assertion: "assert\\.",
+    testCommand: ["node", "--test", "--test-reporter=tap", "{specs}"],
+    resultRegex: { passed: "# pass (\\d+)", failed: "# fail (\\d+)", skipped: "# skipped (\\d+)" }
+  }));
+  w("stories/BOOK.md", story);
+  w("src/card.js", TD_PRODUCT);
+  if (approved) w("stories/approved-exceptions.md", "# only a person edits this file\n" + approved.join("\n") + "\n");
+  commit(d, "story, product and config on the base");
+  const work = (tests, table) => { if (tests) w(TD_FILE, tests); if (table) w(TD_TABLE, table); };
+  const status = () => run(d, "git", ["status", "--porcelain", "--untracked-files=all"]).stdout;
+  return { d, w, read, work, status, quick: () => check(d), verdict: (...args) => ci(d, ["--base", "HEAD", ...args], { NODE_TEST_CONTEXT: undefined }) };
+}
+
+test("test design ALLOWED: every clear AC has its row, each listed test exists with its AC tag, green 3 times, the planted limit change is noticed: passed", (t) => {
+  const p = tdProject(t);
+  p.work(TD_ALL(), tdTable());
+  const before = p.status();
+  const r = p.verdict();
+  assert.equal(r.status, "passed", r.out);
+  assert.deepEqual(r.rules, [], r.out);
+  assert.deepEqual(r.res.run.perStart, [7, 7, 7], r.out);
+  assert.equal(r.res.testDesign.rows, 3, r.out);
+  assert.deepEqual(r.res.testDesign.plants, { planted: 1, noticed: 1 }, r.out);
+  assert.deepEqual(r.res.testDesign.notChecked, [], r.out);
+  assert.match(r.out, /test design: 3 row\(s\) checked; planted changes: 1 planted, 1 noticed; not checked by a planted change: none/, r.out);
+  assert.equal(p.read("src/card.js"), TD_PRODUCT);
+  assert.equal(p.status(), before);
+});
+
+test("test design A: a limit AC ('at most 140') with a happy test but no test at 140 and at 141 is rejected (td-boundary)", (t) => {
+  const p = tdProject(t);
+  const noBoundary = tdTests(TD_T.h5, TD_T.h6, TD_T.n6, TD_T.s6, TD_T.h7);
+  // empty boundary cell
+  p.work(noBoundary, tdTable(tdCells("AC-CARD-6-5", { 1: "" })));
+  const r = p.verdict();
+  assert.equal(r.status, "failed", r.out);
+  assert.deepEqual(r.rules, ["td-boundary"], r.out);
+  assert.equal(r.res.findings[0].ac, "AC-CARD-6-5", r.out);
+  // tags listed, but no test carries them
+  p.work(null, tdTable());
+  assert.deepEqual(rules(p.quick()), ["td-boundary"]);
+  // only one boundary tag (on the limit, nothing just past it)
+  p.work(tdTests(TD_T.h5, TD_T.b1, TD_T.h6, TD_T.n6, TD_T.s6, TD_T.h7), tdTable(tdCells("AC-CARD-6-5", { 1: "TD-CARD-6-5-b1" })));
+  assert.deepEqual(rules(p.quick()), ["td-boundary"]);
+  // no row at all
+  p.work(noBoundary, tdTable({ "AC-CARD-6-5": null }));
+  assert.deepEqual(rules(p.quick()), ["td-boundary"]);
+});
+
+test("test design B: an access AC ('only the owner') with no test for another user or without login is rejected (td-access)", (t) => {
+  const p = tdProject(t);
+  const happyOnly = tdTests(TD_T.h5, TD_T.b1, TD_T.b2, TD_T.h6, TD_T.h7);
+  p.work(happyOnly, tdTable(tdCells("AC-CARD-6-6", { 2: "", 3: "" })));
+  const r = p.verdict();
+  assert.equal(r.status, "failed", r.out);
+  assert.deepEqual(r.rules, ["td-access"], r.out);
+  assert.equal(r.res.findings[0].ac, "AC-CARD-6-6", r.out);
+  // the tags are listed, but no test carries them
+  p.work(null, tdTable());
+  assert.deepEqual(rules(p.quick()), ["td-access"]);
+  // a negative test alone is not enough: a security test is needed too
+  p.work(tdTests(TD_T.h5, TD_T.b1, TD_T.b2, TD_T.h6, TD_T.n6, TD_T.h7), tdTable(tdCells("AC-CARD-6-6", { 3: "" })));
+  assert.deepEqual(rules(p.quick()), ["td-access"]);
+});
+
+test("test design C: 'boundary: not needed' for a limit AC, or 'not needed' for negative or security of an access AC, needs a person (exit 3, td-not-needed)", (t) => {
+  const p = tdProject(t);
+  p.work(tdTests(TD_T.h5, TD_T.h6, TD_T.n6, TD_T.s6, TD_T.h7), tdTable(tdCells("AC-CARD-6-5", { 1: "not needed, because the server checks the length" })));
+  let r = p.verdict();
+  assert.equal(r.status, "needs-human", r.out);
+  assert.equal(r.code, 3, r.out);
+  assert.deepEqual(r.rules, ["td-not-needed"], r.out);
+  assert.deepEqual(r.res.ids, ["TD AC-CARD-6-5 boundary"], r.out);
+  assert.equal(r.res.waiting[0].kind, "test-design", r.out);
+  assert.match(r.res.waiting[0].todo, /TD AC-CARD-6-5 boundary/, r.out);
+  // the stop gate lets the agent stop with "needs a person", not as a pass
+  hook(p.d, "stop", "{}", { NODE_TEST_CONTEXT: undefined });
+  assert.equal(gateResult(p.d).status, "needs-human", JSON.stringify(gateResult(p.d)));
+  assert.deepEqual(gateResult(p.d).ids, ["TD AC-CARD-6-5 boundary"]);
+  // a reason shorter than 10 characters is no reason: the boundary tests are missing
+  p.work(null, tdTable(tdCells("AC-CARD-6-5", { 1: "not needed, because no" })));
+  assert.deepEqual(rules(p.quick()), ["td-boundary"]);
+  // an access AC: "not needed" for negative and for security
+  p.work(tdTests(TD_T.h5, TD_T.b1, TD_T.b2, TD_T.h6, TD_T.h7), tdTable(tdCells("AC-CARD-6-6", { 2: "not needed, because the gateway rejects other users", 3: "not needed, because the gateway checks the login" })));
+  r = p.verdict();
+  assert.equal(r.status, "needs-human", r.out);
+  assert.deepEqual(r.rules, ["td-not-needed", "td-not-needed"], r.out);
+  assert.deepEqual([...r.res.ids].sort(), ["TD AC-CARD-6-6 negative", "TD AC-CARD-6-6 security"], r.out);
+});
+
+test("test design C (2): a person's line 'TD <AC-id> <column>' in stories/approved-exceptions.md accepts the 'not needed' cell; a line for another column does not", (t) => {
+  const table = tdTable({ ...tdCells("AC-CARD-6-5", { 1: "not needed, because the server checks the length" }), ...tdCells("AC-CARD-6-6", { 3: "not needed, because the gateway checks the login" }) });
+  const tests = tdTests(TD_T.h5, TD_T.h6, TD_T.n6, TD_T.h7);
+  let p = tdProject(t, { approved: ["TD AC-CARD-6-5 boundary", "- TD AC-CARD-6-6 security"] });
+  p.work(tests, table);
+  let r = p.verdict();
+  assert.equal(r.status, "passed", r.out);
+  assert.deepEqual(r.rules, [], r.out);
+  p = tdProject(t, { approved: ["TD AC-CARD-6-5 boundary", "TD AC-CARD-6-6 negative"] });
+  p.work(tests, table);
+  r = p.verdict();
+  assert.equal(r.status, "needs-human", r.out);
+  assert.deepEqual(r.res.ids, ["TD AC-CARD-6-6 security"], r.out);
+});
+
+test("test design D: boundary tests that do not notice a planted change of the limit (140 -> 141) are rejected (td-weak); the work tree stays as it was", (t) => {
+  const p = tdProject(t);
+  const weakB1 = ["@AC-CARD-6-5 @TD-CARD-6-5-b1", "a reason of 100 characters is accepted", tdStatus('"user-1", "r".repeat(100)', 200)];
+  const weakB2 = ["@AC-CARD-6-5 @TD-CARD-6-5-b2", "a reason of 500 characters is rejected", tdStatus('"user-1", "r".repeat(500)', 400)];
+  // this test would notice the planted change, but it is not a boundary test of the row: it does not count
+  const h2 = ["@AC-CARD-6-5 @TD-CARD-6-5-h2", "a reason of 141 characters is not accepted", tdStatus('"user-1", "r".repeat(141)', 400)];
+  p.work(tdTests(TD_T.h5, h2, weakB1, weakB2, TD_T.h6, TD_T.n6, TD_T.s6, TD_T.h7), tdTable(tdCells("AC-CARD-6-5", { 0: "TD-CARD-6-5-h1, TD-CARD-6-5-h2" })));
+  const before = p.status();
+  const r = p.verdict();
+  assert.equal(r.status, "failed", r.out);
+  assert.deepEqual(r.rules, ["td-weak"], r.out);
+  assert.equal(r.res.findings[0].file, "src/card.js:1", r.out);
+  assert.equal(r.res.findings[0].ac, "AC-CARD-6-5", r.out);
+  assert.deepEqual(r.res.testDesign.plants, { planted: 1, noticed: 0 }, r.out);
+  assert.equal(p.read("src/card.js"), TD_PRODUCT);
+  assert.equal(p.status(), before);
+});
+
+test("test design D (2): with no productPaths, or when the limit number is not in the product, the limit is 'not checked by a planted change' (no finding)", (t) => {
+  let p = tdProject(t, { testDesign: { dir: "test-design" } });
+  p.work(TD_ALL(), tdTable());
+  let r = p.verdict();
+  assert.equal(r.status, "passed", r.out);
+  assert.deepEqual(r.res.testDesign.notChecked.map((x) => x.id), ["AC-CARD-6-5"], r.out);
+  assert.deepEqual(r.res.testDesign.plants, { planted: 0, noticed: 0 }, r.out);
+  assert.match(r.out, /not checked by a planted change: AC-CARD-6-5/, r.out);
+  p = tdProject(t, { story: TD_STORY.replace("140", "150") });
+  p.work(TD_ALL(), tdTable());
+  r = p.verdict();
+  assert.equal(r.status, "passed", r.out);
+  assert.deepEqual(r.res.testDesign.notChecked.map((x) => x.id), ["AC-CARD-6-5"], r.out);
+  assert.match(r.res.testDesign.notChecked[0].why, /150/, r.out);
+});
+
+test("test design: a TD tag counts only on a test that also carries the AC tag of the row", (t) => {
+  const p = tdProject(t);
+  const b2Elsewhere = ["@AC-CARD-6-7 @TD-CARD-6-5-b2", "a reason of 141 characters is rejected", tdStatus('"user-1", "r".repeat(141)', 400)];
+  p.work(tdTests(TD_T.h5, TD_T.b1, b2Elsewhere, TD_T.h6, TD_T.n6, TD_T.s6, TD_T.h7), tdTable());
+  assert.deepEqual(rules(p.quick()), ["td-boundary"]);
+  // a TD tag in a comment or in the test body counts for nothing either
+  p.work(TD_ALL().replace("@TD-CARD-6-7-h1 ", "").replace('assert.equal(freeze({ owner: "user-1" }, "user-1", "lost").text', '// @TD-CARD-6-7-h1\n  assert.equal(freeze({ owner: "user-1" }, "user-1", "lost").text'), tdTable());
+  assert.deepEqual(rules(p.quick()), ["td-happy"]);
+});
+
+test("test design: a covered story with no table is td-missing; a row without an existing happy test is td-happy; a vague AC needs no row and still needs a person", (t) => {
+  let p = tdProject(t);
+  p.work(TD_ALL(), null);
+  let r = p.quick();
+  assert.deepEqual(rules(r), ["td-missing"]);
+  assert.equal(r.findings[0].file, TD_TABLE);
+  p.work(null, tdTable(tdCells("AC-CARD-6-7", { 0: "" })));
+  assert.deepEqual(rules(p.quick()), ["td-happy"]);
+  p.work(null, tdTable(tdCells("AC-CARD-6-7", { 0: "not needed, because the text is always shown" })));
+  assert.deepEqual(rules(p.quick()), ["td-happy"]);
+  p = tdProject(t, { story: TD_STORY + "AC-CARD-6-8 The card freezes quickly.\n" });
+  p.work(TD_ALL(), tdTable());
+  r = p.verdict();
+  assert.equal(r.status, "needs-human", r.out);
+  assert.deepEqual(r.rules, ["ac-coverage"], r.out);
+  assert.deepEqual(r.res.ids, ["AC-CARD-6-8"], r.out);
+});
+
+test("test design off: without testDesign in kit.config.json the same change has no td findings; switched on, it has", (t) => {
+  const change = tdTests(TD_T.h5, TD_T.h6, TD_T.h7);
+  let p = tdProject(t, { testDesign: null });
+  p.work(change, null);
+  let r = p.verdict();
+  assert.equal(r.status, "passed", r.out);
+  assert.equal(r.res.testDesign, undefined, r.out);
+  assert.doesNotMatch(r.out, /test design/, r.out);
+  p = tdProject(t);
+  p.work(change, null);
+  r = p.verdict();
+  assert.equal(r.status, "failed", r.out);
+  assert.deepEqual(r.rules, ["td-missing"], r.out);
+});
+
+test("test design config is human-owned: the pre hook denies the edit, and a change that removes testDesign is 'protected' while the base config still applies", (t) => {
+  const p = tdProject(t);
+  assert.equal(preD(p.d, "edit", { path: "kit.config.json" }), "deny");
+  const cfg = JSON.parse(p.read("kit.config.json"));
+  delete cfg.testDesign;
+  p.w("kit.config.json", JSON.stringify(cfg));
+  p.work(TD_ALL(), null);
+  const r = p.verdict();
+  assert.equal(r.status, "failed", r.out);
+  assert.deepEqual(r.rules, ["protected", "td-missing"], r.out);
+  assert.equal(r.res.findings.find((f) => f.rule === "protected").file, "kit.config.json", r.out);
+  // a testDesign without a "dir" is a config error, never a silent "off"
+  const q = tdProject(t, { testDesign: { productPaths: ["src"] } });
+  const c = check(q.d);
+  assert.equal(c.code, 2, JSON.stringify(c.findings));
+  assert.deepEqual(rules(c), ["config"]);
+});
+
+test("test design: TD tags are read like AC tags in each stack (Gherkin tags on Feature, Rule and Scenario; JUnit @Tag); a TD tag in a comment does not count", () => {
+  const on = (d) => { const f = path.join(d, "kit.config.json"), cfg = JSON.parse(readFileSync(f, "utf8")); cfg.testDesign = { dir: "test-design" }; writeFileSync(f, JSON.stringify(cfg, null, 2)); };
+  const plain = (id, tags) => `| AC | happy | boundary | negative | security |\n|---|---|---|---|---|\n| ${id} | ${tags} | not needed, because nothing here has a limit | not needed, because there is no wrong input | not needed, because there is no access rule |\n`;
+  // Gherkin (Cypress stack)
+  const c = cyRepo();
+  on(c.d); commit(c.d, "test design on");
+  const feature = (scenarioTags) => FEATURE.replace("@AC-PAY-7-1 @ui\nFeature", "@AC-PAY-7-1 @ui @TD-PAY-7-1-f1\nFeature").replace("  @AC-PAY-7-1 @ui\n  Scenario", `${scenarioTags}\n  Scenario`)
+    + "\n  @TD-PAY-7-1-r1\n  Rule: a second refund\n\n    @AC-PAY-7-1 @ui\n    Scenario: refund twice\n      Given a paid order of 100 EUR\n      When the clerk refunds 40 EUR\n      Then the order shows refunded 40 EUR\n";
+  c.w("test-design/PAY-7.md", plain("AC-PAY-7-1", "TD-PAY-7-1-f1, TD-PAY-7-1-r1, TD-PAY-7-1-s1"));
+  c.w(CYF, feature("  @AC-PAY-7-1 @ui @TD-PAY-7-1-s1"));
+  let r = check(c.d);
+  assert.deepEqual(rules(r), [], JSON.stringify(r.findings));
+  c.w(CYF, feature("  # @TD-PAY-7-1-s1\n  @AC-PAY-7-1 @ui"));
+  r = check(c.d);
+  assert.deepEqual(rules(r), ["td-happy"], JSON.stringify(r.findings));
+  rmSync(c.d, { recursive: true, force: true });
+  // JUnit (Java stack)
+  const j = javaRepo();
+  on(j.d); j.w("stories/LAB.md", "AC-LAB-42-1 a valid refund is accepted\n"); commit(j.d, "story and test design on");
+  j.w("test-design/LAB-42.md", plain("AC-LAB-42-1", "TD-LAB-42-1-h1"));
+  j.w(JAVA, JTEST.replace('    @Tag("AC-LAB-42-1")\n', '    @Tag("AC-LAB-42-1")\n    @Tag("TD-LAB-42-1-h1")\n'));
+  r = check(j.d);
+  assert.deepEqual(rules(r), [], JSON.stringify(r.findings));
+  j.w(JAVA, JTEST.replace('    @Tag("AC-LAB-42-1")\n', '    @Tag("AC-LAB-42-1")\n    // @Tag("TD-LAB-42-1-h1")\n'));
+  r = check(j.d);
+  assert.deepEqual(rules(r), ["td-happy"], JSON.stringify(r.findings));
+  rmSync(j.d, { recursive: true, force: true });
+});
