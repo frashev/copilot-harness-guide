@@ -3513,3 +3513,101 @@ test("test design, fix 3: '1 to 140 ... accepted (200) ... 141 or more returns 4
   p.work(null, tdTable(tdCells("AC-CARD-6-5", { 1: "TD-CARD-6-5-b1" })));
   assert.deepEqual(rules(p.quick()), ["td-boundary"]);
 });
+
+// ---------- Test design, round 2: a limit pinned by a known-defect test ----------
+// The product rejects exactly 140 (a known defect). The planted 140 -> 141 repairs it: the known-defect test "exactly 140
+// is accepted" then passes. A change in the result of ANY boundary test of the row counts as noticed.
+// Fake Maven like FAKE_MVN_CUKE, with JUnit tag expressions (&, |, !, brackets) in -Dgroups / -DexcludedGroups and the
+// Cucumber filter "@tag" / "not @tag" (a scenario it filters out counts as skipped, as in the real run).
+const FAKE_MVN_KD = String.raw`const fs = require("fs"), path = require("path");
+const last = (k) => { let v = null; for (const a of process.argv.slice(2)) if (a.startsWith("-D" + k + "=")) v = a.slice(k.length + 3); return v; };
+const test = last("test"), groups = last("groups"), excluded = last("excludedGroups"), cuke = last("cucumber.filter.tags");
+if (test) { console.log("[INFO] BUILD SUCCESS"); process.exit(0); }
+const holds = (e, t) => Function("t", "return " + e.replace(/[A-Za-z][\w-]*/g, (x) => "t.includes(" + JSON.stringify(x) + ")").replace(/&/g, "&&").replace(/\|/g, "||"))(t);
+const freeze = require(path.resolve("src/main/js/card.js"));
+const dir = "src/test/resources/features";
+let total = 0, skipped = 0, failed = 0;
+for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".feature"))) {
+  let tags = []; const scenarios = [];
+  for (const line of fs.readFileSync(path.join(dir, f), "utf8").split(/\r?\n/)) {
+    const l = line.trim();
+    if (l.startsWith("@")) tags.push(...l.split(/\s+/).map((x) => x.slice(1)));
+    else if (/^Scenario:/.test(l)) { scenarios.push({ tags, steps: [] }); tags = []; }
+    else if (scenarios.length && /^(When|Then)\b/.test(l)) scenarios[scenarios.length - 1].steps.push(l);
+  }
+  for (const s of scenarios) {
+    if (groups && !holds(groups, s.tags)) continue;
+    if (excluded && holds(excluded, s.tags)) continue;
+    total++;
+    const c = cuke && cuke.match(/^(not )?@(\S+)$/);
+    if (c && Boolean(c[1]) === s.tags.includes(c[2])) { skipped++; continue; }
+    let status = null, ok = true;
+    for (const st of s.steps) {
+      const w = st.match(/^When user "([^"]+)" freezes the card with a reason of (\d+) characters$/);
+      const t = st.match(/^Then the status is (\d+)$/);
+      if (w) status = freeze({ owner: "user-1" }, w[1], "r".repeat(Number(w[2]))).status;
+      if (t && status !== Number(t[1])) ok = false;
+    }
+    if (!ok) failed++;
+  }
+}
+console.log("[INFO] Tests run: " + total + ", Failures: " + failed + ", Errors: 0, Skipped: " + skipped);
+console.log(failed ? "[INFO] BUILD FAILURE" : "[INFO] BUILD SUCCESS");
+process.exit(failed ? 1 : 0);
+`;
+const tdjKd = (tags, name, length, status, defect) => tdjScenario(`${tags} @known-defect`, name, length, status).replace("    When", `    # known-defect: DEF-602 ${defect}\n    When`);
+// The product rejects exactly 140 characters (DEF-602).
+const TDJ_KD_PRODUCT = TD_PRODUCT.replace("const MAX_REASON = 140;\n", "").replace("reason.length > MAX_REASON", "reason.length >= 140");
+const TDJ_KD_PINNED = "Feature: Freeze a card\n"
+  + tdjScenario("@AC-CARD-6-5 @TD-CARD-6-5-h1", "a short reason freezes the card", 10, 200)
+  + tdjKd("@AC-CARD-6-5 @TD-CARD-6-5-b1", "a reason of exactly 140 characters is accepted", 140, 200, "exactly 140 characters are rejected")
+  + tdjScenario("@AC-CARD-6-5 @TD-CARD-6-5-b2", "a reason of 141 characters is rejected", 141, 400);
+// The known-defect boundary scenario is far from the limit (its result never changes), and the must-pass one too.
+const TDJ_KD_WEAK = "Feature: Freeze a card\n"
+  + tdjScenario("@AC-CARD-6-5 @TD-CARD-6-5-h1", "a short reason freezes the card", 10, 200)
+  + tdjScenario("@AC-CARD-6-5 @TD-CARD-6-5-b1", "a reason of 100 characters is accepted", 100, 200)
+  + tdjKd("@AC-CARD-6-5 @TD-CARD-6-5-b2", "a reason of 500 characters is rejected with 422", 500, 422, "a long reason answers 400, not 422");
+function tdKdProject(t, product, { kdTagFilter = true } = {}) {
+  const p = tdJavaProject(t);
+  const cfg = JSON.parse(p.read("kit.config.json"));
+  if (!kdTagFilter) delete cfg.knownDefect.tagFilter;
+  p.w("kit.config.json", JSON.stringify(cfg, null, 2));
+  p.w("fake-mvn-cuke.cjs", FAKE_MVN_KD);
+  p.w("src/main/js/card.js", product);
+  p.w("stories/approved-exceptions.md", "# only a person edits this file\nDEF-602\n");
+  commit(p.d, "known-defect product, fake Maven with tag expressions, the person's approval");
+  return p;
+}
+
+test("test design, round 2 (a): a limit pinned by a known-defect test that passes under the planted change is noticed: no td-weak", (t) => {
+  const p = tdKdProject(t, TDJ_KD_PRODUCT);
+  p.work(TDJ_KD_PINNED);
+  const r = p.verdict();
+  assert.equal(r.status, "passed", r.out);
+  assert.deepEqual(r.rules, [], r.out);
+  assert.deepEqual(r.res.testDesign.planted.map((x) => [x.change, x.noticed]), [["140 -> 141", true]], r.out);
+  assert.deepEqual(r.res.testDesign.plants, { planted: 1, noticed: 1 }, r.out);
+  assert.deepEqual(r.res.testDesign.notChecked, [], r.out);
+  assert.equal(p.read("src/main/js/card.js"), TDJ_KD_PRODUCT);
+});
+
+test("test design, round 2 (b): a known-defect boundary test whose result does not change, and no must-pass test notices: td-weak stays", (t) => {
+  const p = tdKdProject(t, TD_PRODUCT);
+  p.work(TDJ_KD_WEAK);
+  const r = p.verdict();
+  assert.equal(r.status, "failed", r.out);
+  assert.deepEqual(r.rules, ["td-weak"], r.out);
+  assert.deepEqual(r.res.testDesign.plants, { planted: 1, noticed: 0 }, r.out);
+  assert.deepEqual(r.res.testDesign.notChecked, [], r.out);
+});
+
+test("test design, round 2: the known-defect run of the row cannot be made (no knownDefect.tagFilter): the row is 'not checked', not td-weak", (t) => {
+  const p = tdKdProject(t, TDJ_KD_PRODUCT, { kdTagFilter: false });
+  p.work(TDJ_KD_PINNED);
+  const r = p.verdict();
+  assert.equal(r.status, "passed", r.out);
+  assert.deepEqual(r.rules, [], r.out);
+  assert.deepEqual(r.res.testDesign.plants, { planted: 0, noticed: 0 }, r.out);
+  assert.deepEqual(r.res.testDesign.notChecked.map((x) => x.id), ["AC-CARD-6-5"], r.out);
+  assert.match(r.res.testDesign.notChecked[0].why, /the limit is pinned by a known-defect test that could not be run/, r.out);
+});
