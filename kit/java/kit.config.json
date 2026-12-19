@@ -137,6 +137,10 @@
       "-Dgroups=known-defect",
       "-Dcucumber.filter.tags=@known-defect"
     ],
+    "tagFilter": [
+      "-Dtest=",
+      "-Dgroups=known-defect&({tags})"
+    ],
     "crashRegex": "UndefinedStepException|PendingException|AmbiguousStepDefinitionsException"
   }
 }

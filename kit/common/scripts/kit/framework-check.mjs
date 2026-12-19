@@ -962,7 +962,7 @@ if (cfg.testDesign) {
   // A TD tag exists for an AC only when one real test carries both in its head. Comments and bodies do not count.
   const tdTagRe = /(?<![\w-])TD-[\w-]*\w/g;
   const tdKey = (ac, tag) => `${ac}\0${tag}`;
-  const tdFiles = new Map();
+  const tdFiles = new Map(), tdKd = new Set(); // tdKd: AC + TD tag pairs that a known-defect test carries
   const allSpecs = [...new Set(gitz("ls-files", "-z").concat(untrackedList))]
     .filter((f) => existsSync(f) && inScope(f) && isSpec(f) && !f.startsWith(storiesDir));
   for (const f of allSpecs) {
@@ -974,6 +974,7 @@ if (cfg.testDesign) {
         const k = tdKey(ac, m[0]);
         if (!tdFiles.has(k)) tdFiles.set(k, new Set());
         tdFiles.get(k).add(f);
+        if (t.kd) tdKd.add(k);
       }
     }
   }
@@ -1108,6 +1109,7 @@ if (cfg.testDesign) {
           id, tags,
           ...acNumbers(text),
           specFiles: [...new Set(tags.flatMap((tag) => filesOf(id, tag)))].sort(),
+          kdTags: tags.filter((tag) => tdKd.has(tdKey(id, tag))),
         });
       }
     }
@@ -1218,16 +1220,19 @@ const MUTATIONS = [
 // Run already prepared plants one at a time in a temporary copy. The real work tree is never written.
 // A run that executed no test (ranTests = 0) proves nothing: the result says "empty" ("control" or "plant"), never a
 // passed control or a missed change.
-const runPlants = (planted, command, caughtBy, ranTests, files = [...new Set(planted.map((p) => p.file))]) => {
+// also (test design): a second run (the row's known-defect tests) in the same copy, (cwd) => { ran, sig }. Its result in
+// the control run is kept; a plant that the must-pass run did not catch gets changed = true when that result differs.
+const runPlants = (planted, command, caughtBy, ranTests, files = [...new Set(planted.map((p) => p.file))], also = null) => {
   const original = new Map(files.map((f) => [f, readFileSync(f)]));
   const tree = () => git("status", "--porcelain=v1", "-z", "--untracked-files=all") + "\0" + git("diff", "--binary", "--no-ext-diff", "--no-color");
   const before = tree();
   const copyRun = (work) => { try { return inCopy(work, false); } catch { return false; } };
-  let empty = null;
+  let empty = null, alsoControl = null;
   const control = !planted.length || copyRun((cwd) => {
     const c = runCmd(command, cwd), cout = (c.stdout ?? "") + (c.stderr ?? "");
     if (!caughtBy(cout) && !ranTests(cout)) { empty = "control"; return true; }
     if (c.status !== 0 || caughtBy(cout)) return false;
+    if (also) { const a = also(cwd); if (a.ran) alsoControl = a.sig; }
     for (const p of planted) {
       const at = join(cwd, p.file);
       try {
@@ -1235,6 +1240,7 @@ const runPlants = (planted, command, caughtBy, ranTests, files = [...new Set(pla
         const r = runCmd(command, cwd), out = (r.stdout ?? "") + (r.stderr ?? "");
         p.caught = caughtBy(out);
         if (!p.caught && !ranTests(out)) { p.empty = true; empty ??= "plant"; }
+        if (!p.caught && alsoControl !== null) { const a = also(cwd); p.changed = a.ran && a.sig !== alsoControl; }
       } finally {
         writeFileSync(at, original.get(p.file));
       }
@@ -1242,7 +1248,7 @@ const runPlants = (planted, command, caughtBy, ranTests, files = [...new Set(pla
     return true;
   });
   const restored = [...original].every(([f, bytes]) => existsSync(f) && readFileSync(f).equals(bytes)) && tree() === before;
-  return { planted: planted.map(({ text, caught = false, ...p }) => ({ ...p, caught })), restored, control, empty };
+  return { planted: planted.map(({ text, caught = false, ...p }) => ({ ...p, caught })), restored, control, empty, alsoRan: alsoControl !== null };
 };
 const plantChanges = (files, command, caughtBy, ranTests) => {
   const planted = [];
@@ -1449,27 +1455,40 @@ if ((flag("--run") || flag("--repeat")) && (specs.length || stepsChanged || full
       const escRe = (x) => x.replace(/[^\w-]/g, (c) => "\\" + c).replace(/-/g, "\\-");
       const tagsRe = `(?<![\\w-])(?:${row.tags.map(escRe).join("|")})(?![\\w-])`;
       // {tagsRe}: a regular expression for the row's TD tags; {tags}: the TD tags joined with "|" (a JUnit 5 tag expression).
-      if (Array.isArray(cfg.tagFilter)) rowCommand = rowCommand.concat(cfg.tagFilter.map((a) => String(a).split("{tagsRe}").join(tagsRe).split("{tags}").join(row.tags.join("|"))));
+      const expand = (args) => args.map((a) => String(a).split("{tagsRe}").join(tagsRe).split("{tags}").join(row.tags.join("|")));
+      if (Array.isArray(cfg.tagFilter)) rowCommand = rowCommand.concat(expand(cfg.tagFilter));
       else if (nodeTest) {
         const at = rowCommand.indexOf("--test");
         if (at >= 0) rowCommand.splice(at + 1, 0, `--test-name-pattern=${tagsRe}`);
       }
+      // Known-defect boundary tests of the row are left out of the must-pass run. They run alone (knownDefect.onlyArgs plus
+      // knownDefect.tagFilter) in the control and after each plant: a changed result (a failing one passes, or the other
+      // way) also counts as noticed. A product with the defect on the limit is repaired by the plant.
+      const kdRow = kd && row.kdTags.length > 0;
+      const kdCommand = kdRow && Array.isArray(kd.tagFilter) ? commandFor(toFiles(specFiles), false, 1).concat(kd.onlyArgs ?? [], expand(kd.tagFilter)) : null;
+      const kdFails = (o) => one(o, rx(cfg.resultRegex.failed)) + one(o, rx(cfg.resultRegex.errors ?? "$^"));
+      const resultOf = (o) => (tap(o) ? [...o.matchAll(/^\s*((?:not )?ok) \d+ - (.*?)\r?$/gm)].map((m) => `${m[1]} ${m[2]}`).sort().join("\n") : `${ranTests(o)}/${kdFails(o)}`);
+      const also = kdCommand && ((cwd) => { const r = runCmd(kdCommand, cwd), o = (r.stdout ?? "") + (r.stderr ?? ""); return { ran: ranTests(o) > 0, sig: resultOf(o) }; });
 
-      const plantedResult = runPlants(rowPlants, rowCommand, caughtBy, ranTests);
+      const plantedResult = runPlants(rowPlants, rowCommand, caughtBy, ranTests, undefined, also);
       tdDone.add(row.id);
+      const noticed = (p) => p.caught || Boolean(p.changed);
+      // The known-defect run could not be made or ran 0 tests: a plant the must-pass tests missed cannot be judged.
+      const kdUnrun = kdRow && plantedResult.control && !plantedResult.empty && !plantedResult.alsoRan && plantedResult.planted.some((p) => !p.caught);
       if (plantedResult.empty) {
         const where = plantedResult.empty === "control" ? "the control run in the temporary copy ran 0 tests"
           : plantedResult.planted.filter((p) => p.empty).map((p) => `${p.change} at ${p.file}:${p.line} ran 0 tests`).join("; ");
         notChecked(`the planted run executed no tests (${where}): the test command does not select the tests tagged ${row.tags.join(", ")}`);
+      } else if (kdUnrun) {
+        notChecked(`the limit is pinned by a known-defect test that could not be run (${row.kdTags.join(", ")}${kdCommand ? ": the known-defect run executed no tests" : ": knownDefect.tagFilter is not set"})`);
       } else for (const p of plantedResult.planted) {
-        const noticed = p.caught;
         testDesign.plants.planted++;
-        if (noticed) testDesign.plants.noticed++;
-        testDesign.planted.push({ id: row.id, file: p.file, line: p.line, change: p.change, noticed });
+        if (noticed(p)) testDesign.plants.noticed++;
+        testDesign.planted.push({ id: row.id, file: p.file, line: p.line, change: p.change, noticed: noticed(p), ...(!p.caught && p.changed ? { noticedBy: "known-defect" } : {}) });
       }
       if (!plantedResult.empty && !plantedResult.control)
         add("run", "td-weak", "the boundary tests do not pass unchanged in a temporary copy of the work tree (tracked and new files; files that git ignores are not copied), so the planted changes cannot be judged. Make the tests independent of ignored files, or ask the human.", { ac: row.id });
-      else if (!plantedResult.empty) for (const p of plantedResult.planted) if (!p.caught)
+      else if (!plantedResult.empty && !kdUnrun) for (const p of plantedResult.planted) if (!noticed(p))
         add(`${p.file}:${p.line}`, "td-weak", `the boundary tests did not notice the planted change ${p.change}. The tests tagged ${row.tags.join(", ")} must pin the limit exactly: one test on the limit and one just past it.`, { ac: row.id });
       if (!plantedResult.restored)
         add("run", "mutation-restore", "after the planted changes the working tree is not byte-identical to the state before. A person must look at it (git status, git diff).");
