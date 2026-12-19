@@ -17,6 +17,7 @@
 // Round 3: toolFiles, vague AC with a trace script, Gherkin Rule tags, Cypress .and(callback): see kit/README.md.
 // Refactoring mode (frozen examples A-D, 18.12): pin-first, no-refactor, pin-weak instead of red-first: see kit/README.md.
 // Round 4: literal node --test files, planted changes in a copy, stricter evidence, product roots: see kit/README.md.
+// Test design check (frozen examples A-D, 19.12): one table row per clear AC, TD tags and planted limits: see kit/README.md.
 import { readFileSync, writeFileSync, existsSync, mkdtempSync, mkdirSync, rmSync, copyFileSync, lstatSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
@@ -86,13 +87,14 @@ const ignoreFileAllowed = (f) => {
 const base = opt("--base", process.env.KIT_BASE || "HEAD");
 const findings = [];
 const add = (file, rule, msg, extra = {}) => findings.push({ file, rule, msg, ...extra });
-let specs = [], run = null;
+let specs = [], run = null, testDesign = null;
 const finish = (exit) => {
-  const result = { base, changedSpecs: specs, findings, run, commit: git("rev-parse", "--short", "HEAD").trim() };
+  const result = { base, changedSpecs: specs, findings, run, commit: git("rev-parse", "--short", "HEAD").trim(), ...(testDesign ? { testDesign } : {}) };
   if (flag("--json")) console.log(JSON.stringify(result, null, 2));
   else {
     console.log(`kit framework-check @ ${result.commit} vs ${base}: ${specs.length} changed spec(s), ${findings.length} finding(s)`);
     if (run) console.log(`fresh run: passed=${run.passed} failed=${run.failed} skipped=${run.skipped} flaky=${run.flaky}`);
+    if (testDesign) console.log(`test design: ${testDesign.rows} row(s) checked; planted changes: ${testDesign.plants.planted} planted, ${testDesign.plants.noticed} noticed; not checked by a planted change: ${testDesign.notChecked.map((x) => x.id).join(", ") || "none"}`);
     for (const x of findings) console.log(`- [${x.rule}] ${x.file}: ${x.msg}`);
   }
   process.exit(exit ?? (findings.length ? 1 : 0));
@@ -115,14 +117,27 @@ if ((refactoring && (cfg.development !== undefined || !productPathsOk(cfg.refact
   finish(2);
 }
 
+// Test design is opt-in, but never silently half-on. A person fixes the protected config on the base branch.
+if (cfg.testDesign !== undefined) {
+  const td = cfg.testDesign, plain = td && typeof td === "object" && !Array.isArray(td);
+  if (!plain || typeof td.dir !== "string" || !td.dir.trim() || !cfg.acTag || (td.productPaths !== undefined && !productPathsOk(td.productPaths))) {
+    add("kit.config.json", "config", `"testDesign" needs a "dir" (non-blank string), an "acTag" in the config, and optional "productPaths" as a list of non-blank strings. A person fixes kit.config.json on the base branch.`);
+    finish(2);
+  }
+}
+
 // Human-owned list of approved exceptions (stories/ is protected, so the agent cannot add to it):
 // one id per line; a known-defect id, or an AC id that may wait as "later: <reason>" / "manual: <reason>".
 // Only a line that is just an id counts: an id in a <!-- comment --> or in a sentence approves nothing.
 const storiesDir = cfg.storiesDir ?? "stories/";
 const APPROVED = cfg.approvedFile ?? storiesDir + "approved-exceptions.md";
 const approvedFrom = opt("--approved", APPROVED);
-const approved = new Set(!existsSync(approvedFrom) ? [] : lines(readFileSync(approvedFrom, "utf8").replace(/<!--[\s\S]*?(?:-->|$)/g, " "))
-  .map((l) => l.replace(/^[-*+]\s+/, "")).filter((l) => /^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+$/.test(l)));
+const approvedLines = !existsSync(approvedFrom) ? [] : lines(readFileSync(approvedFrom, "utf8").replace(/<!--[\s\S]*?(?:-->|$)/g, " "))
+  .map((l) => l.replace(/^[-*+]\s+/, ""));
+const approved = new Set(approvedLines.filter((l) => /^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+$/.test(l)));
+// A person can approve a "not needed" test-design cell with one exact line: TD <AC-id> <column>.
+const approvedTd = new Set(approvedLines.map((l) => l.match(/^TD\s+(\S+)\s+(boundary|negative|security)$/i)).filter(Boolean)
+  .map((m) => `TD ${m[1]} ${m[2].toLowerCase()}`));
 const isStory = (f) => f.startsWith(storiesDir) && f !== APPROVED;
 
 // .work/STATE.md rows, read by the header (columns: AC | [Risk |] Example | Test | Status).
@@ -146,18 +161,13 @@ const isLater = (r) => /^(later|manual)\s*:\s*\S.{2,}/i.test(r.status);
 
 // Vague ACs, read from the human-owned stories: a vague word, and no number and no quoted exact text.
 // The agent cannot clear this: only a human edit of the story (a measurable value) does.
-const vagueIds = () => {
-  if (cfg.vagueCheck === false || !cfg.acTag) return [];
-  const words = cfg.vagueWords ?? ["quickly", "quick", "fast", "soon", "promptly", "timely", "immediately", "user-friendly", "friendly", "intuitive", "easy", "easily", "appropriate", "appropriately", "as expected", "properly", "correctly", "reasonable", "good", "nice", "clear", "clearly", "seamless", "smooth", "efficient", "robust", "etc"];
-  const wordRe = new RegExp(`\\b(${words.map((x) => x.replace(/[-.]/g, "\\$&")).join("|")})\\b`, "i");
+// acTexts keeps the exact reading of the story in one place: the line of the id without the id, plus the lines below it.
+const acTexts = () => {
+  if (!cfg.acTag) return [];
   const idRe = new RegExp(cfg.acTag.replace(/^@/, ""));
-  const out = new Set();
+  const out = [];
   const item = (l) => l.replace(/^[\s>#*+-]*\d+[.)]\s+/, ""); // the number of a list item is not a measurable value
   const level = (l) => l.match(/^\s*(#+)\s/)?.[1].length ?? 0; // of a Markdown heading, else 0
-  const isVague = (s) => {
-    const rest = s.replace(/"[^"]*"|'[^']*'|`[^`]*`|\u201c[^\u201d]*\u201d/g, " QUOTED ");
-    return wordRe.test(rest) && !/\d/.test(rest) && !/QUOTED/.test(rest);
-  };
   for (const f of gitz("ls-files", "-z", storiesDir).concat(gitz("ls-files", "-z", "--others", "--exclude-standard", storiesDir)).filter((x) => existsSync(x) && isStory(x))) {
     const all = readFileSync(f, "utf8").split(/\r?\n/);
     all.forEach((l, i) => {
@@ -169,9 +179,21 @@ const vagueIds = () => {
         if (!next.trim()) { if (!deep && below.length) break; continue; }
         below.push(item(next));
       }
-      if (isVague(own) || isVague([own, ...below].join("\n"))) out.add(id);
+      out.push({ id, own, below });
     });
   }
+  return out;
+};
+const vagueIds = () => {
+  if (cfg.vagueCheck === false || !cfg.acTag) return [];
+  const words = cfg.vagueWords ?? ["quickly", "quick", "fast", "soon", "promptly", "timely", "immediately", "user-friendly", "friendly", "intuitive", "easy", "easily", "appropriate", "appropriately", "as expected", "properly", "correctly", "reasonable", "good", "nice", "clear", "clearly", "seamless", "smooth", "efficient", "robust", "etc"];
+  const wordRe = new RegExp(`\\b(${words.map((x) => x.replace(/[-.]/g, "\\$&")).join("|")})\\b`, "i");
+  const isVague = (s) => {
+    const rest = s.replace(/"[^"]*"|'[^']*'|`[^`]*`|\u201c[^\u201d]*\u201d/g, " QUOTED ");
+    return wordRe.test(rest) && !/\d/.test(rest) && !/QUOTED/.test(rest);
+  };
+  const out = new Set();
+  for (const { id, own, below } of acTexts()) if (isVague(own) || isVague([own, ...below].join("\n"))) out.add(id);
   return [...out];
 };
 
@@ -914,6 +936,150 @@ for (const f of vagueNow.length ? specs : []) {
     add(f, "vague-ac-tested", `${id} is vague in the story (no number, no exact text), but a test is tagged with it. Do not guess: remove the test and the tag, and ask the human to put a measurable value in the story.`);
 }
 
+// ---------- test design: one row per clear AC, TD tags that exist on tests of that AC ----------
+const tdDir = cfg.testDesign ? norm(cfg.testDesign.dir).replace(/\/+$/, "") : null;
+const tdProductPaths = cfg.testDesign?.productPaths;
+const tdEligible = [], tdDone = new Set();
+if (cfg.testDesign) {
+  testDesign = { dir: tdDir, rows: 0, plants: { planted: 0, noticed: 0 }, planted: [], notChecked: [] };
+  const storyOf = (id) => id.replace(/^AC-/, "").replace(/-[^-]+$/, "");
+  const textById = new Map();
+  for (const x of acTexts()) {
+    const part = [x.own, ...x.below].join("\n");
+    textById.set(x.id, textById.has(x.id) ? textById.get(x.id) + "\n" + part : part);
+  }
+  const coveredIds = new Set(specs.flatMap((f) => [...claimedIds(f)]));
+  const coveredStories = new Set([...coveredIds].map(storyOf));
+  const vagueSet = new Set(vagueNow);
+  const clearByStory = new Map();
+  for (const id of textById.keys()) {
+    const story = storyOf(id);
+    if (!coveredStories.has(story) || vagueSet.has(id)) continue;
+    if (!clearByStory.has(story)) clearByStory.set(story, []);
+    clearByStory.get(story).push(id);
+  }
+
+  // A TD tag exists for an AC only when one real test carries both in its head. Comments and bodies do not count.
+  const tdTagRe = /(?<![\w-])TD-[\w-]*\w/g;
+  const tdKey = (ac, tag) => `${ac}\0${tag}`;
+  const tdFiles = new Map();
+  const allSpecs = [...new Set(gitz("ls-files", "-z").concat(untrackedList))]
+    .filter((f) => existsSync(f) && inScope(f) && isSpec(f) && !f.startsWith(storiesDir));
+  for (const f of allSpecs) {
+    const parsed = parseTests(f, readFileSync(f, "utf8"));
+    for (const t of parsed.tests) {
+      const ids = new Set([...t.ids, ...parsed.fileIds]);
+      if (!ids.size) continue;
+      for (const m of t.head.matchAll(tdTagRe)) for (const ac of ids) {
+        const k = tdKey(ac, m[0]);
+        if (!tdFiles.has(k)) tdFiles.set(k, new Set());
+        tdFiles.get(k).add(f);
+      }
+    }
+  }
+  const tdExists = (ac, tag) => tdFiles.has(tdKey(ac, tag));
+  const filesOf = (ac, tag) => [...tdFiles.get(tdKey(ac, tag)) ?? []];
+
+  const acExact = new RegExp(`^(?:${bareAc})$`);
+  const tableRows = (file) => {
+    const rows = new Map(); let cols = null;
+    const bare = (x) => x.replace(/`/g, "").trim();
+    for (const line of readFileSync(file, "utf8").split(/\r?\n/)) {
+      if (!line.trimStart().startsWith("|")) continue;
+      const cells = line.trim().split("|").slice(1, -1).map((x) => x.trim());
+      const first = bare(cells[0] ?? "");
+      if (/^AC$/i.test(first)) { cols = cells.map((x) => bare(x).toLowerCase()); continue; }
+      if (!cols || !acExact.test(first)) continue;
+      const by = {};
+      cols.forEach((c, i) => { by[c] = cells[i] ?? ""; });
+      if (!rows.has(first)) rows.set(first, by);
+    }
+    return rows;
+  };
+  const cellOf = (raw) => {
+    const text = String(raw ?? "").replace(/`/g, "").trim();
+    if (/^not needed\b/i.test(text)) {
+      const m = text.match(/^not needed,?\s+because\s+(.+)$/i);
+      const valid = Boolean(m && m[1].trim().length >= 10);
+      return { text, notNeeded: true, validNotNeeded: valid, tags: [], invalid: !valid };
+    }
+    const tags = text ? text.split(/[\s,;]+/).filter(Boolean).map((x) => x.replace(/^@/, "")) : [];
+    return { text, notNeeded: false, validNotNeeded: false, tags, invalid: tags.some((x) => !/^TD-[\w-]*\w$/.test(x)) };
+  };
+  const unknown = (ac, tags) => tags.some((tag) => !tdExists(ac, tag));
+  const limitRe = /\d|\b(at most|at least|maximum|minimum|up to|no more than|between|exactly|within)\b/i;
+  const accessRe = /\b(only|owners?|(?:un)?authori[sz]ed|permissions?|roles?|admins?|logged in|log ?in|sign(?:ed)? in)\b|\bown\s/i;
+
+  for (const [story, ids] of clearByStory) {
+    const tableFile = `${tdDir}/${story}.md`;
+    if (!existsSync(tableFile)) {
+      add(tableFile, "td-missing", `write the test design table for story ${story}: one row per clear AC, with TD tags or an approved "not needed" cell.`);
+      continue;
+    }
+    const rows = tableRows(tableFile);
+    for (const id of ids) {
+      const text = textById.get(id) ?? "";
+      const limit = limitRe.test(text), access = accessRe.test(text);
+      const row = rows.get(id);
+      if (!row) {
+        const rule = limit ? "td-boundary" : access ? "td-access" : "td-happy";
+        add(tableFile, rule, `add a row for ${id}. Every clear AC needs its designed tests before the test code is written.`, { ac: id });
+        continue;
+      }
+      testDesign.rows++;
+      const cells = Object.fromEntries(["happy", "boundary", "negative", "security"].map((c) => [c, cellOf(row[c])]));
+      const optionalBad = [];
+      const optionalCell = (column) => {
+        const c = cells[column];
+        if (c.notNeeded && c.validNotNeeded) return;
+        if (!c.text || c.invalid || unknown(id, c.tags)) optionalBad.push(column);
+      };
+
+      const happy = cells.happy;
+      if (happy.notNeeded || happy.invalid || !happy.tags.length || unknown(id, happy.tags))
+        add(tableFile, "td-happy", `${id}: the happy cell needs at least one TD tag, and each listed TD tag must sit on a test that also carries ${id}.`, { ac: id });
+
+      let boundaryClean = false;
+      if (limit) {
+        const c = cells.boundary;
+        if (c.notNeeded && c.validNotNeeded) {
+          const approval = `TD ${id} boundary`;
+          if (!approvedTd.has(approval))
+            add(tableFile, "td-not-needed", `${id}: a person must accept "not needed" for the boundary cell, or the boundary tests are missing.`, { ac: id, column: "boundary", id: approval });
+        } else if (c.invalid || c.notNeeded || c.tags.length < 2 || unknown(id, c.tags)) {
+          add(tableFile, "td-boundary", `${id}: write a test exactly on the limit and one just past it, tag both with TD tags and the AC tag, list them in the boundary cell.`, { ac: id });
+        } else boundaryClean = true;
+      } else optionalCell("boundary");
+
+      if (access) {
+        const bad = [];
+        for (const column of ["negative", "security"]) {
+          const c = cells[column];
+          if (c.notNeeded && c.validNotNeeded) {
+            const approval = `TD ${id} ${column}`;
+            if (!approvedTd.has(approval))
+              add(tableFile, "td-not-needed", `${id}: a person must accept "not needed" for the ${column} cell, or the ${column} test is missing.`, { ac: id, column, id: approval });
+          } else if (c.invalid || c.notNeeded || !c.tags.length || unknown(id, c.tags)) bad.push(column);
+        }
+        if (bad.length)
+          add(tableFile, "td-access", `${id}: write the missing ${bad.join(" and ")} test(s) for another user, no login or unsafe input; tag each with a TD tag and the AC tag, then list the tags in the row.`, { ac: id });
+      } else for (const column of ["negative", "security"]) optionalCell(column);
+
+      if (optionalBad.length)
+        add(tableFile, "td-cell", `${id}: the ${optionalBad.join(" and ")} cell(s) need existing TD tags, or a real "not needed, because <reason>" with a reason of at least 10 characters.`, { ac: id });
+
+      if (boundaryClean) {
+        const tags = cells.boundary.tags;
+        tdEligible.push({
+          id, tags,
+          numbers: [...new Set(text.match(/\d+/g) ?? [])],
+          specFiles: [...new Set(tags.flatMap((tag) => filesOf(id, tag)))].sort(),
+        });
+      }
+    }
+  }
+}
+
 // ---------- rule: the handover file is small and has expected values ----------
 const rowsNow = stateRows();
 if (rowsNow) {
@@ -1015,17 +1181,11 @@ const MUTATIONS = [
 // Round 4, R2/R3: the changes are planted in a temporary copy of the work tree (the same copy as for the base run, with
 // the current product), so a stopped check or a test that writes files cannot change the real working tree. The copy
 // must pass the tests unchanged first (control run): else a failure there would count as a caught change.
-const plantChanges = (files, command, caughtBy) => {
+// Run already prepared plants one at a time in a temporary copy. The real work tree is never written.
+const runPlants = (planted, command, caughtBy, files = [...new Set(planted.map((p) => p.file))]) => {
   const original = new Map(files.map((f) => [f, readFileSync(f)]));
   const tree = () => git("status", "--porcelain=v1", "-z", "--untracked-files=all") + "\0" + git("diff", "--binary", "--no-ext-diff", "--no-color");
-  const before = tree(), planted = [];
-  for (const m of MUTATIONS) for (const f of files) {
-    const text = original.get(f).toString("utf8"), hit = m.find(strip(text, f, true, true));
-    if (!hit) continue;
-    planted.push({ file: f, line: text.slice(0, hit.at).split("\n").length, kind: m.kind, change: `${hit.from} -> ${hit.to}`,
-      text: text.slice(0, hit.at) + hit.to + text.slice(hit.at + hit.from.length) });
-    break;
-  }
+  const before = tree();
   const copyRun = (work) => { try { return inCopy(work, false); } catch { return false; } };
   const control = !planted.length || copyRun((cwd) => {
     const c = runCmd(command, cwd), cout = (c.stdout ?? "") + (c.stderr ?? "");
@@ -1044,6 +1204,17 @@ const plantChanges = (files, command, caughtBy) => {
   });
   const restored = [...original].every(([f, bytes]) => existsSync(f) && readFileSync(f).equals(bytes)) && tree() === before;
   return { planted: planted.map(({ text, caught = false, ...p }) => ({ ...p, caught })), restored, control };
+};
+const plantChanges = (files, command, caughtBy) => {
+  const planted = [];
+  for (const m of MUTATIONS) for (const f of files) {
+    const text = readFileSync(f).toString("utf8"), hit = m.find(strip(text, f, true, true));
+    if (!hit) continue;
+    planted.push({ file: f, line: text.slice(0, hit.at).split("\n").length, kind: m.kind, change: `${hit.from} -> ${hit.to}`,
+      text: text.slice(0, hit.at) + hit.to + text.slice(hit.at + hit.from.length) });
+    break;
+  }
+  return runPlants(planted, command, caughtBy, files);
 };
 
 if (productChanged && !specs.length)
@@ -1145,6 +1316,10 @@ if ((flag("--run") || flag("--repeat")) && (specs.length || stepsChanged || full
   // Round 4, R5: in a refactoring every test that existed at the base must still run (Node TAP output names each test).
   // A test that is no longer registered (turned into a plain function, or behind "if (false)") does not appear there.
   const tap = (o) => /^TAP version/m.test(o);
+  // Round 4, R7: only a failed test counts as caught. Node TAP: a failure of the test code itself, not a timeout,
+  // a cancel or a test process that ended early. A runner exit code alone does not count.
+  const codeFailures = (o) => (o.match(/^[ \t]*---\r?\n[\s\S]*?^[ \t]*\.\.\.\r?$/gm) ?? []).filter((b) => /failureType: 'testCodeFailure'/.test(b) && !/^\s*exitCode:/m.test(b)).length;
+  const caughtBy = (o) => (tap(o) ? codeFailures(o) : one(o, rx(cfg.resultRegex.failed)) + one(o, rx(cfg.resultRegex.errors ?? "$^"))) > 0;
   if (fullSuite && tap(out)) {
     const ran = new Set([...out.matchAll(/^\s*(?:not )?ok \d+ - (.*?)(\s+# (?:SKIP|TODO)\b.*)?\r?$/gm)].filter((m) => !m[2]).map((m) => m[1].replace(/\\(.)/g, "$1")));
     const told = new Set(findings.filter((x) => ["test-deleted", "ac-tag-removed", "assertion-changed"].includes(x.rule)).map((x) => x.file));
@@ -1156,10 +1331,6 @@ if ((flag("--run") || flag("--repeat")) && (specs.length || stepsChanged || full
   // with fewer plantable changes all but one, at least 1.
   if (fullSuite && specs.length && !findings.some((f) => f.rule === "pin-first" || f.rule === "fresh-run")) {
     const targets = changedSet.filter((f) => isProduct(f) && (cfg.codeExtensions ?? []).some((e) => f.endsWith(e))).sort();
-    // Round 4, R7: only a failed test counts as caught. Node TAP: a failure of the test code itself, not a timeout,
-    // a cancel or a test process that ended early. A runner exit code alone does not count.
-    const codeFailures = (o) => (o.match(/^[ \t]*---\r?\n[\s\S]*?^[ \t]*\.\.\.\r?$/gm) ?? []).filter((b) => /failureType: 'testCodeFailure'/.test(b) && !/^\s*exitCode:/m.test(b)).length;
-    const caughtBy = (o) => (tap(o) ? codeFailures(o) : one(o, rx(cfg.resultRegex.failed)) + one(o, rx(cfg.resultRegex.errors ?? "$^"))) > 0;
     const { planted, restored, control } = plantChanges(targets, command(1).concat(kd?.excludeArgs ?? []), caughtBy);
     const caught = planted.filter((p) => p.caught).length, required = planted.length >= 3 ? 2 : Math.max(1, planted.length - 1);
     run.mutations = { planted, caught, required };
@@ -1170,6 +1341,80 @@ if ((flag("--run") || flag("--repeat")) && (specs.length || stepsChanged || full
     if (!restored)
       add("run", "mutation-restore", "after the planted changes the working tree is not byte-identical to the state before. A person must look at it (git status, git diff).");
   }
+
+  // Test design, example D: a limit that the boundary tests never notice is a weak boundary test.
+  if (testDesign && tdEligible.length) {
+    const freshRed = findings.some((f) => f.rule === "fresh-run");
+    for (const row of tdEligible) {
+      const notChecked = (why) => {
+        testDesign.notChecked.push({ id: row.id, why });
+        tdDone.add(row.id);
+      };
+      if (tdProductPaths === undefined) { notChecked("testDesign.productPaths is not set"); continue; }
+      if (freshRed) { notChecked("the fresh run is red"); continue; }
+
+      const matchesProduct = (() => {
+        const matchers = tdProductPaths.map((given) => {
+          const p = norm(given);
+          if (/[*?]/.test(p)) { const re = globRe(p, "i"); return (f) => re.test(f); }
+          const root = p.replace(/\/+$/, ""), under = globRe(root + "/**", "i"), exact = root.toLowerCase();
+          return (f) => f.toLowerCase() === exact || under.test(f);
+        });
+        return (f) => matchers.some((m) => m(f));
+      })();
+      const productFiles = [...new Set(gitz("ls-files", "-z").concat(untrackedList))]
+        .filter((f) => existsSync(f) && inScope(f) && !isSpec(f) && !f.startsWith(storiesDir)
+          && !(f === tdDir || f.startsWith(tdDir + "/")) && matchesProduct(f))
+        .sort();
+      const rowPlants = [];
+      for (const f of productFiles) {
+        const text = readFileSync(f, "utf8");
+        if (text.includes("\0")) continue;
+        const stripped = strip(text, f, true, true);
+        for (const N of row.numbers) {
+          const re = new RegExp(`(?<![\\w$.])${N}(?![\\w$]|\\.\\d)`, "g");
+          for (const m of stripped.matchAll(re)) {
+            const to = String(Number(N) + 1);
+            rowPlants.push({ file: f, line: text.slice(0, m.index).split("\n").length, kind: "number-plus-one", change: `${N} -> ${to}`,
+              text: text.slice(0, m.index) + to + text.slice(m.index + N.length) });
+            if (rowPlants.length === 3) break;
+          }
+          if (rowPlants.length === 3) break;
+        }
+        if (rowPlants.length === 3) break;
+      }
+      if (!rowPlants.length) { notChecked(`the number(s) ${row.numbers.join(", ")} were not found under productPaths`); continue; }
+
+      const specFiles = row.specFiles.filter((f) => !cfg.runSpecPattern || rx(cfg.runSpecPattern).test(f));
+      if (!specFiles.length) { notChecked("no test run"); continue; }
+      let rowCommand = commandFor(toFiles(specFiles), false, 1).concat(kd?.excludeArgs ?? []);
+      const escRe = (x) => x.replace(/[^\w-]/g, (c) => "\\" + c).replace(/-/g, "\\-");
+      const tagsRe = `(?<![\\w-])(?:${row.tags.map(escRe).join("|")})(?![\\w-])`;
+      if (Array.isArray(cfg.tagFilter)) rowCommand = rowCommand.concat(cfg.tagFilter.map((a) => String(a).split("{tagsRe}").join(tagsRe)));
+      else if (nodeTest) {
+        const at = rowCommand.indexOf("--test");
+        if (at >= 0) rowCommand.splice(at + 1, 0, `--test-name-pattern=${tagsRe}`);
+      }
+
+      const plantedResult = runPlants(rowPlants, rowCommand, caughtBy);
+      tdDone.add(row.id);
+      for (const p of plantedResult.planted) {
+        const noticed = p.caught;
+        testDesign.plants.planted++;
+        if (noticed) testDesign.plants.noticed++;
+        testDesign.planted.push({ id: row.id, file: p.file, line: p.line, change: p.change, noticed });
+      }
+      if (!plantedResult.control)
+        add("run", "td-weak", "the boundary tests do not pass unchanged in a temporary copy of the work tree (tracked and new files; files that git ignores are not copied), so the planted changes cannot be judged. Make the tests independent of ignored files, or ask the human.", { ac: row.id });
+      else for (const p of plantedResult.planted) if (!p.caught)
+        add(`${p.file}:${p.line}`, "td-weak", `the boundary tests did not notice the planted change ${p.change}. The tests tagged ${row.tags.join(", ")} must pin the limit exactly: one test on the limit and one just past it.`, { ac: row.id });
+      if (!plantedResult.restored)
+        add("run", "mutation-restore", "after the planted changes the working tree is not byte-identical to the state before. A person must look at it (git status, git diff).");
+    }
+  }
 }
+
+for (const row of tdEligible) if (!tdDone.has(row.id) && !testDesign.notChecked.some((x) => x.id === row.id))
+  testDesign.notChecked.push({ id: row.id, why: "no test run" });
 
 finish();
