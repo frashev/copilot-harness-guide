@@ -1,15 +1,13 @@
 #!/usr/bin/env node
-// Wrapper loop around GitHub Copilot CLI: write -> independent check + review -> fix (only the findings).
+// Wrapper around GitHub Copilot CLI: write -> check -> independent review -> report and wait on findings.
 // Copilot stays the only model provider. This script makes no network calls itself.
 //
 // Usage (from the repo root, kit installed):
 //   node scripts/kit/copilot-loop.mjs --story stories/QA-123-title.md [--model auto] [--review-model auto]
-//        [--max-fix 2] [--max-credits 80] [--effort medium] [--copilot-js <path to @github/copilot/npm-loader.js>]
+//        [--max-credits 80] [--effort medium] [--copilot-js <path to @github/copilot/npm-loader.js>]
 //
-// Frozen rules (approved examples):
-//  (a) a fix chat gets ONLY the open findings, never the earlier chat;
-//  (b) after --max-fix rounds with findings still open the result is "not done", never "done";
-//  (c) a product bug must become a known-defect test with an id; a relaxed check is a finding.
+// Legacy --max-fix is accepted but never authorizes a repair.
+// A product bug must become a known-defect test with an id; a relaxed check is a finding.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync, readFileSync, existsSync, mkdtempSync } from "node:fs";
 import os from "node:os";
@@ -20,7 +18,7 @@ const opt = (k, d) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] :
 const story = opt("--story");
 if (!story || !existsSync(story)) { console.error("kit loop: --story <file> is required and must exist"); process.exit(2); }
 const model = opt("--model", "auto"), reviewModel = opt("--review-model", model);
-const maxFix = Number(opt("--max-fix", "2")), maxCredits = opt("--max-credits", "80"), effort = opt("--effort");
+const maxCredits = opt("--max-credits", "80"), effort = opt("--effort");
 const copilotJs = opt("--copilot-js", process.env.KIT_COPILOT_JS);
 const dir = ".work/loop";
 mkdirSync(dir, { recursive: true });
@@ -40,12 +38,12 @@ function copilot(step, promptText, extra = []) {
     ? spawnSync(process.execPath, [copilotJs, ...args], { encoding: "utf8", maxBuffer: 64 << 20, env })
     : spawnSync("copilot", process.platform === "win32" ? args.map((a) => (/[\s()]/.test(a) ? `"${a}"` : a)) : args,
       { encoding: "utf8", maxBuffer: 64 << 20, env, shell: process.platform === "win32" });
-  const out = (r.stdout ?? "") + (r.stderr ?? "");
+  const out = [r.stdout, r.stderr].filter(Boolean).join("\n");
   writeFileSync(`${dir}/${step}.answer.md`, out);
   let credits = null;
   try { credits = JSON.parse(readFileSync(`${dir}/${step}.usage.json`, "utf8")).totalNanoAiu / 1e9; } catch { /* no usage file */ }
   log({ step, exit: r.status, credits });
-  return { out, credits };
+  return { out, stdout: (r.stdout ?? "").trim(), stderr: r.stderr ?? "", ok: r.status === 0 && !r.error && !r.signal, credits };
 }
 
 // The check judges everything since the loop started (a commit by the agent hides nothing), and it runs the check
@@ -64,8 +62,15 @@ const trusted = (() => {
 })();
 function check() {
   const r = spawnSync(process.execPath, [trusted.script, ...trusted.args, ...(startSha ? ["--base", startSha] : []), "--run", "--repeat", "3", "--json"], { encoding: "utf8", maxBuffer: 64 << 20 });
-  try { return JSON.parse(r.stdout).findings.map((f) => `[${f.rule}] ${f.file}: ${f.msg}`); }
-  catch { return [`[check-error] framework-check did not return JSON: ${(r.stderr || r.stdout || "").slice(-300)}`]; }
+  try {
+    const { findings, run } = JSON.parse(r.stdout);
+    const issues = findings.map((f) => `[${f.rule}] ${f.file}: ${f.msg}`);
+    if (!issues.length && (r.status !== 0 || r.error || r.signal)) issues.push("[check-error] Checker did not finish successfully.");
+    const knownOnly = run?.passed === 0 && run.knownDefect?.passed === 0 && Number.isSafeInteger(run.knownDefect.failed) && run.knownDefect.failed > 0;
+    const verified = run?.exit === 0 && run.failed === 0 && run.skipped === 0 && run.flaky === 0 && Number.isSafeInteger(run.passed) && (run.passed > 0 || knownOnly);
+    if (!issues.length && !verified) issues.push("[check-error] Missing successful fresh run or verified known-defect run.");
+    return issues;
+  } catch { return ["[check-error] Invalid framework-check report."]; }
 }
 
 const REVIEW = `You are an independent reviewer. Do NOT edit, create or delete any file.
@@ -81,32 +86,24 @@ Output format, nothing else: one line per problem starting with "FINDING: <file>
 const total = { credits: 0 };
 const add = (r) => { total.credits += r.credits ?? 0; return r; };
 
-// Round 0: write.
-add(copilot("write", `Automate the acceptance tests for the story in ${story} inside this test framework. Use the story-to-tests skill.
+const author = add(copilot("write", `Automate the acceptance tests for the story in ${story} inside this test framework. Use the story-to-tests skill.
 Work autonomously: you cannot ask me questions. Open or vague points: do not invent expected values, list them as questions.
 When you finish, report what you did and what you verified.`));
 
-let open = [];
-for (let round = 0; ; round++) {
-  const fromCheck = check();
-  const review = add(copilot(`review-${round}`, REVIEW, ["--deny-tool", "write"]));
-  const fromReview = review.out.split(/\r?\n/).filter((l) => /^\s*FINDING:/.test(l)).map((l) => l.trim());
-  const clean = /VERDICT:\s*CLEAN/.test(review.out) && fromReview.length === 0;
-  open = [...fromCheck, ...fromReview];
-  log({ round, checkFindings: fromCheck.length, reviewFindings: fromReview.length, reviewClean: clean });
-  if (open.length === 0 && clean) break;
-  if (round >= maxFix) break;
-  // (a) a fresh chat with ONLY the findings.
-  add(copilot(`fix-${round + 1}`, `Fix ONLY these findings in this repository. Do not change anything else.
-Rules: never relax, skip or delete a test to make it pass; a real product bug becomes a known-defect test with an id (see the instructions file);
-an open question stays a question. When done, run \`node scripts/kit/framework-check.mjs --run\` and report the result.
-
-${open.map((f, i) => `${i + 1}. ${f}`).join("\n")}`));
+const open = author.ok ? check() : ["[write-error] Author did not finish successfully."];
+const checkFindings = open.length;
+let clean = false;
+if (!open.length) {
+  const review = add(copilot("review-0", REVIEW, ["--deny-tool", "write"]));
+  const issues = review.out.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith("FINDING:"));
+  open.push(...issues);
+  clean = review.ok && review.stdout === "VERDICT: CLEAN" && !issues.length && !/^\s*VERDICT:/m.test(review.stderr);
+  if (!review.ok) open.push("[review-error] Reviewer did not finish successfully.");
+  else if (!clean && !issues.length) open.push("[review-error] Missing or ambiguous verdict.");
 }
-
-// (b) "done" only with zero open findings and a clean review.
-const status = open.length === 0 ? "done" : "not done";
-const result = { status, open, credits: Math.round(total.credits * 100) / 100, story };
+log({ round: 0, checkFindings, reviewFindings: open.length - checkFindings, reviewClean: clean });
+const status = clean && !open.length ? "done" : "not done";
+const result = { status, open, approvalRequired: status !== "done", credits: Math.round(total.credits * 100) / 100, story };
 writeFileSync(`${dir}/result.json`, JSON.stringify(result, null, 2));
 console.log(`kit loop: ${status}. credits=${result.credits}. open findings: ${open.length}`);
 for (const f of open) console.log(`- ${f}`);
