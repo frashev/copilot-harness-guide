@@ -96,7 +96,7 @@ Your repo is never changed: each run works on a fresh clone in `runs\<label>-<ti
 Copy the numbers into `RESULTS.md`. Then open each `diff.patch` and score it yourself (second table in `RESULTS.md`).
 This is the most important result: **would you merge it?**
 
-## Step 4b — The wrapper loop (write, then review chat, then fix chats)
+## Step 4b - The wrapper (write, check, review, report)
 In the `work` folder of run B1 (the kit is installed there), reset it to the start and run the loop:
 ```
 cd runs\B1-kit-<time>\work
@@ -105,6 +105,7 @@ git clean -fd
 node scripts\kit\copilot-loop.mjs --story stories\QA-123-short-title.md --model <model name> --review-model <a different model>
 ```
 **Expected:** it prints `kit loop: done` or `kit loop: not done` with the open findings. `.work\loop\` holds each chat's prompt and answer, and `result.json` holds the credits.
+Only a successful fresh run and a clean review can finish the task. A blocked result has approvalRequired: true. Investigate the findings and request human approval for the specific correction. No automatic fix chat starts, even with the old --max-fix option.
 In the lab, the loop cost 1.6 to 7.8 credits with model "auto" on the Free plan, and 77 to 286 credits with the strongest models. It gave the same quality as the kit alone for 1.3 to 2.3 times the credits. On the hard Playwright story, its review chat found a flaky test that one run alone missed.
 Write it in `RESULTS.md` as run L1.
 

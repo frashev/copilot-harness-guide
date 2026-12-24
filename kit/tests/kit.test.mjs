@@ -6,12 +6,33 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+// HUB-REQ-115 cleanup (22.12): bounded retry for Windows transient locks, ONLY on test-owned fixture dirs
+// directly under this process's temp root. Never retries assertions, never changes permissions.
+// After the bound it fails with the path and the first error.
+const FIXTURE_ROOT = path.resolve(tmpdir());
+const TRANSIENT = new Set(["EPERM", "EBUSY", "ENOTEMPTY"]);
+const FIXTURE_DELAYS = [100, 200, 400, 800];
+function removeFixture(dir) {
+  const abs = path.resolve(String(dir));
+  if (path.dirname(abs) !== FIXTURE_ROOT) return rmSync(dir, { recursive: true, force: true });
+  let first;
+  for (let i = 0; ; i++) {
+    try { rmSync(abs, { recursive: true, force: true }); return; }
+    catch (err) {
+      first ??= err;
+      if (!TRANSIENT.has(err.code) || i >= FIXTURE_DELAYS.length) {
+        throw new Error(`fixture cleanup failed after ${i + 1} tries: ${abs}: ${first.code}`, { cause: first });
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, FIXTURE_DELAYS[i]);
+    }
+  }
+}
 
 const kit = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const run = (cwd, cmd, args, input) => spawnSync(cmd, args, { cwd, encoding: "utf8", input });
 // The gate keeps its block counter and the session-start commit OUTSIDE the worktree. For the self-test: one throw-away folder.
 process.env.KIT_STATE_DIR = mkdtempSync(path.join(tmpdir(), "kitstate-"));
-process.on("exit", () => rmSync(process.env.KIT_STATE_DIR, { recursive: true, force: true }));
+process.on("exit", () => removeFixture(process.env.KIT_STATE_DIR));
 
 const TRACE = `import { readFileSync, readdirSync } from "node:fs";
 const ids = (dir, f) => new Set(readdirSync(dir, { recursive: true }).filter((x) => f.test(x)).flatMap((x) => readFileSync(dir + "/" + x, "utf8").match(/AC-[A-Z]+-\\d+-\\d+/g) ?? []));
@@ -59,7 +80,7 @@ test("clean repo and clean new test pass", () => {
   const r = check(d, "--run");
   assert.equal(r.code, 0, JSON.stringify(r.findings));
   assert.equal(r.run.passed, 2);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("Example 1: helper copied into a spec is rejected", () => {
@@ -234,7 +255,7 @@ test("Java: @Tag above @Test and Gherkin tags above Scenario count as AC tags", 
     "ac-tag src/test/java/lab/tests/RefundTest.java:10",
     "ac-tag src/test/resources/features/refund.feature:7",
   ]);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("Java: Maven summary (last line) is read, errors count as failures", () => {
@@ -255,7 +276,7 @@ test("Java: Maven summary (last line) is read, errors count as failures", () => 
   r = check(d, "--run");
   assert.equal(r.run.failed, 1);
   assert.deepEqual(rules(r), ["fresh-run"]);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("removing an AC tag from an existing test is rejected", () => {
@@ -264,7 +285,7 @@ test("removing an AC tag from an existing test is rejected", () => {
   const r = check(d);
   assert.ok(rules(r).includes("ac-tag-removed"), JSON.stringify(r.findings));
   assert.ok(rules(r).includes("skip"));
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("loop: reviewer sessions are not blocked by the stop gate; agents cannot set the role", () => {
@@ -278,7 +299,7 @@ test("loop: reviewer sessions are not blocked by the stop gate; agents cannot se
   assert.equal(reviewer.status, 0);
   const tamper = gate("pre", JSON.stringify({ toolName: "shell", toolArgs: JSON.stringify({ command: "KIT_GATE_ROLE=reviewer node x" }) }));
   assert.match(tamper.stdout, /deny/);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 // Fake Copilot for the loop: behaviour is chosen by the step name in the prompt file path.
@@ -286,22 +307,78 @@ const FAKE_COPILOT = `const fs = require("fs");
 const p = process.argv[process.argv.indexOf("-p") + 1].match(/\\.work\\/loop\\/(\\S+)\\.prompt\\.md/)[1];
 const mode = fs.readFileSync(".fake-review", "utf8").trim();
 fs.appendFileSync(".work/fake-calls.txt", p + "\\n");
+if (p === "write") fs.appendFileSync("features/booking/booking.api.spec.ts", "\\n// synthetic loop change\\n");
 if (p.startsWith("review")) console.log(mode === "always" || (mode === "once" && p === "review-0") ? "FINDING: features/booking/booking.api.spec.ts:8 weak assert -> use exact value" : "VERDICT: CLEAN");
 else console.log("ok");`;
 
-test("loop (a)(b): fix chat gets only findings; done only when clean; not done after 2 fix rounds", () => {
-  for (const [mode, expect, calls] of [["once", "done", "write,review-0,fix-1,review-1"], ["always", "not done", "write,review-0,fix-1,review-1,fix-2,review-2"]]) {
-    const { d, w, read } = repo();
-    w("fake-copilot.cjs", FAKE_COPILOT); w(".fake-review", mode); w("stories/BOOK.md", "AC-BOOK-2-4 overlap rejected\n");
-    const r = run(d, "node", ["scripts/kit/copilot-loop.mjs", "--story", "stories/BOOK.md", "--copilot-js", "fake-copilot.cjs"]);
-    const res = JSON.parse(read(".work/loop/result.json"));
-    assert.equal(res.status, expect, r.stdout + r.stderr);
-    assert.equal(read(".work/fake-calls.txt").trim().split("\n").join(","), calls);
-    const fix = read(".work/loop/fix-1.prompt.md");
-    assert.match(fix, /1\. FINDING: features\/booking\/booking.api.spec.ts:8 weak assert/);
-    assert.doesNotMatch(fix, /Automate the acceptance tests/); // (a) not the old chat
-    assert.equal(r.status, expect === "done" ? 0 : 1);
-    rmSync(d, { recursive: true, force: true });
+test("loop: reports findings and waits for approval instead of starting a fix chat", () => {
+  for (const mode of ["once", "always", "clean"]) {
+    for (const legacy of mode === "once" ? [[], ["--max-fix", "2"]] : [[]]) {
+      const { d, w, read } = repo();
+      w("fake-copilot.cjs", FAKE_COPILOT); w(".fake-review", mode);
+      const r = run(d, "node", ["scripts/kit/copilot-loop.mjs", "--story", "stories/BOOK.md", "--copilot-js", "fake-copilot.cjs", ...legacy]);
+      const res = JSON.parse(read(".work/loop/result.json"));
+      const clean = mode === "clean";
+      assert.equal(read(".work/fake-calls.txt").trim().split("\n").join(","), "write,review-0");
+      assert.equal(res.status, clean ? "done" : "not done", r.stdout + r.stderr);
+      assert.equal(r.status, clean ? 0 : 1);
+      assert.equal(res.approvalRequired, !clean);
+      assert.deepEqual(res.open, clean ? [] : ["FINDING: features/booking/booking.api.spec.ts:8 weak assert -> use exact value"]);
+      assert.equal(existsSync(path.join(d, ".work/loop/fix-1.prompt.md")), false);
+      removeFixture(d);
+    }
+  }
+});
+
+test("loop: explicit successful proof required; no autonomous correction", () => {
+  const passing = { findings: [], run: { passed: 1, failed: 0, skipped: 0, flaky: 0, exit: 0 } };
+  const clean = "VERDICT: CLEAN";
+  for (const [name, output, exit, checkExit, report = passing, writeExit = 0] of [
+    ["blank", "", 0, 0],
+    ["ok", clean, 0, 0],
+    ["unknown", "review unavailable", 0, 0],
+    ["nonzero", clean, 1, 0],
+    ["checker", clean, 0, 2],
+    ["mixed", "not " + clean, 0, 0],
+    ["contradiction", clean + "\nFINDING: weak test", 0, 0],
+    ["no-run", clean, 0, 0, { findings: [] }],
+    ["zero", clean, 0, 0, { ...passing, run: { ...passing.run, passed: 0 } }],
+    ["writer", clean, 0, 0, passing, 1],
+    ["bad-json", clean, 0, 0, null],
+    ["stderr", "", 0, 0],
+    ["stderr-conflict", clean, 0, 0],
+    ["stderr-verdict", clean, 0, 0],
+    ["known", clean, 0, 0, { ...passing, run: { ...passing.run, passed: 0, knownDefect: { passed: 0, failed: 1 } } }],
+  ]) {
+    const d = mkdtempSync(path.join(tmpdir(), "kit-proof-"));
+    try {
+      mkdirSync(path.join(d, "scripts/kit"), { recursive: true });
+      writeFileSync(path.join(d, "story.md"), "Synthetic");
+      writeFileSync(path.join(d, "scripts/kit/framework-check.mjs"), `console.log(${JSON.stringify(report ? JSON.stringify(report) : "invalid")}); process.exitCode=${checkExit};`);
+      writeFileSync(path.join(d, "mock.cjs"), `const fs=require('fs'), role=process.env.KIT_GATE_ROLE;
+fs.appendFileSync('calls',role+';');
+if(role==='reviewer'){
+  const mode=${JSON.stringify(name)}, output=${JSON.stringify(output)};
+  if(mode==='stderr-conflict'||mode==='stderr-verdict'){
+    process.stdout.write(output);
+    process.stderr.write(mode==='stderr-conflict'?'FINDING: contradicts clean':'VERDICT: BLOCKED');
+  }else{
+    console.log(output);
+    if(mode==='stderr')console.error('VERDICT: CLEAN');
+  }
+  process.exitCode=${exit};
+}else process.exitCode=${writeExit};`);
+      const r = run(d, "node", [path.join(kit, "common/scripts/kit/copilot-loop.mjs"), "--story", "story.md", "--copilot-js", "mock.cjs", "--max-fix", "0"]);
+      const result = JSON.parse(readFileSync(path.join(d, ".work/loop/result.json"), "utf8"));
+      const good = ["ok", "known"].includes(name);
+      assert.equal(result.status, good ? "done" : "not done", name);
+      assert.equal(r.status, good ? 0 : 1, name);
+      assert.equal(result.approvalRequired, !good, name);
+      assert.equal(result.open.length === 0, good, name);
+      assert.equal(readFileSync(path.join(d, "calls"), "utf8"), ["checker", "no-run", "writer", "bad-json", "zero"].includes(name) ? "author;" : "author;reviewer;", name);
+    } finally {
+      rmSync(d, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 });
+    }
   }
 });
 
@@ -312,7 +389,7 @@ test("a test tagged with an AC marked 'question' in STATE.md is rejected", () =>
   const r = check(d);
   assert.ok(rules(r).includes("vague-ac-tested"), JSON.stringify(r.findings));
   assert.equal(r.findings.filter((f) => f.rule === "vague-ac-tested").length, 1);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 // run-once.mjs = the Node twin of run-once.ps1, for laptops where PowerShell scripts are blocked.
@@ -346,7 +423,7 @@ test("run-once.mjs: clones, installs the kit, runs Copilot once and judges with 
   assert.match(dry.stdout, /DRY RUN/);
   const bad = run(d, "node", [script, ...base.slice(0, 2), "--story", "x.md", "--stack", "typescript-playwright", "--label", "A", "--out", out]);
   assert.notEqual(bad.status, 0);
-  rmSync(d, { recursive: true, force: true }); rmSync(out, { recursive: true, force: true });
+  removeFixture(d); removeFixture(out);
 });
 
 test("AC guard (built in, no trace script): every story AC needs a tagged test, a 'question' row, or 'later: <reason>'", () => {
@@ -368,7 +445,7 @@ test("AC guard (built in, no trace script): every story AC needs a tagged test, 
   w("features/booking/booking.feature", "Feature: b\n  @AC-BOOK-2-5 @AC-BOOK-2-6\n  Scenario: x\n    Given y\n");
   r = check(d, "--all");
   assert.deepEqual(r.findings.filter((f) => f.rule === "ac-coverage"), []);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 // ======================= Job-ad stack examples A–F (frozen 15.12) =======================
@@ -421,7 +498,7 @@ test("A. Cypress+Cucumber: Scenario without AC tag, cy.wait(ms) and raw selector
     "raw-selector cypress/support/step_definitions/refunds.steps.ts:4",
     "sleep cypress/support/step_definitions/refunds.steps.ts:4",
   ]);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("A. Cypress: results are summed over specs; --repeat runs N times when the runner has no repeat flag; steps-only change runs all features", () => {
@@ -441,7 +518,7 @@ test("A. Cypress: results are summed over specs; --repeat runs N times when the 
   r = check(d, "--run");
   assert.equal(r.code, 0, JSON.stringify(r.findings));
   assert.match(read(".cy-calls.txt"), /cypress\/e2e\/\*\*\/\*\.feature/);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("B. REST-assured: a new test that checks only the status code is rejected; a body or schema check passes; a changed old status is rejected", () => {
@@ -471,7 +548,7 @@ ${body}
 }
 `));
   assert.deepEqual(rules(check(d)), ["raw-http"]);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 const JMX = (extra) => `<?xml version="1.0" encoding="UTF-8"?>
@@ -498,7 +575,7 @@ test("C. JMeter: a .jmx needs an AC id and a threshold; check-jtl fails when p95
   let r = jt("res-ok.jtl"); assert.equal(r.status, 0, r.stdout + r.stderr); assert.match(r.stdout, /p95=300/);
   r = jt("res-slow.jtl"); assert.equal(r.status, 1); assert.match(r.stdout, /p95=2000 .*over 800/);
   r = jt("res-err.jtl", "--max-error-pct", "1"); assert.equal(r.status, 1); assert.match(r.stdout, /errors=3\.0%/);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("D. Test data: hard-coded ids from a shared environment and real-looking personal data are rejected; builders and example.com pass", () => {
@@ -510,7 +587,7 @@ test("D. Test data: hard-coded ids from a shared environment and real-looking pe
   assert.deepEqual(rules(check(d)), ["real-data", "real-data"]);
   t(`  const r = await bookingClient.create(buildBookingPayload({ email: "guest-1@example.com" }));\n  expect(r.status()).toBe(201);\n  expect(await r.json()).toMatchObject({ roomid: 1 });`);
   assert.deepEqual(rules(check(d)), []);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 const STATE_RISK = (rows) => `# STATE BOOK-2\n| AC | Risk | Example | Test | Status |\n|---|---|---|---|---|\n${rows}\nNext: none\n`;
@@ -524,7 +601,7 @@ test("E. Risk order: every AC row has a risk H/M/L; a high-risk AC cannot wait a
   r = check(d); assert.deepEqual(r.findings.filter((f) => ["risk", "ac-coverage", "state"].includes(f.rule)), []);
   w(".work/STATE.md", STATE_RISK("| AC-BOOK-2-4 |  | overlap; then 409 exact | t | done |\n| AC-BOOK-2-5 | L | audit row written | | later: needs audit DB |\n"));
   r = check(d); assert.deepEqual(r.findings.filter((f) => f.rule === "risk").length, 1);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("F. Non-functional: a UI or login story needs NFR question rows (accessibility, security); a test tagged with them is not required", () => {
@@ -537,14 +614,14 @@ test("F. Non-functional: a UI or login story needs NFR question rows (accessibil
   w(".work/STATE.md", "# STATE PAY-7\n| AC | Risk | Example | Test | Status |\n|---|---|---|---|---|\n| AC-PAY-7-1 | H | paid 100; refund 40; shows 40 | t | done |\n| NFR-A11Y | M | Proposed: no serious axe errors on the refund page | | question |\n| NFR-SEC | H | Proposed: a clerk without refund role gets 403 | | question |\nNext: none\n");
   r = check(d);
   assert.deepEqual(r.findings, []);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("A. Cypress: changing an expected value in an existing Then step is rejected (found in the real Cypress lab)", () => {
   const { d, w } = cyRepo();
   w("cypress/e2e/refunds/partial-refund.feature", FEATURE.replace("refunded 40 EUR", "refunded 41 EUR"));
   assert.ok(rules(check(d)).includes("assertion-changed"), JSON.stringify(check(d).findings));
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("stop hook repeats the fresh run (default 3x), so a test that fails only on repeat cannot finish (Pro round: 2 kit runs ended flaky)", () => {
@@ -557,7 +634,7 @@ test("stop hook repeats the fresh run (default 3x), so a test that fails only on
   const cfg = JSON.parse(readFileSync(path.join(d, "kit.config.json"), "utf8")); cfg.gateRepeat = 1;
   w("kit.config.json", JSON.stringify(cfg)); run(d, "git", ["commit", "-qam", "cfg"]);
   assert.equal(run(d, "node", ["scripts/kit/quality-gate.mjs", "stop"], "{}").stdout.trim(), "");
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 // Vague-word rule, examples A–C (frozen 16.12)
@@ -583,7 +660,7 @@ test("vague story AC (no number, no quoted text) cannot be claimed by a test, wh
   // C: the vague word inside quoted exact text is fine
   story("AC-PAY-7-5: the page shows the text 'Saved quickly'"); feat("AC-PAY-7-5");
   r = check(d); assert.deepEqual(rules(r).filter((x) => x === "vague-ac-tested"), []);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 // Round C2 (16.12): Luna + kit edited the product to get green; Sonnet + kit kept the red test because Cucumber has no "expected to fail".
@@ -594,7 +671,7 @@ test("product code is human-owned: a test task may not change it", () => {
   assert.deepEqual(rules(check(d)), ["protected"]);
   const pre = run(d, "node", ["scripts/kit/quality-gate.mjs", "pre"], JSON.stringify({ toolName: "edit", toolArgs: JSON.stringify({ path: "app/order.html" }) }));
   assert.match(pre.stdout, /deny/);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("known defect in Cucumber: tagged scenario is left out of the must-pass run, must still FAIL on its own, and needs a defect id", () => {
@@ -613,7 +690,7 @@ test("known defect in Cucumber: tagged scenario is left out of the must-pass run
   assert.deepEqual([r.run.failed, r.run.knownDefect.failed, r.run.knownDefect.passed], [0, 1, 0]);
   w(".fake-kd", "pass"); // the product was fixed: the tag must go
   r = check(d, "--run"); assert.deepEqual(rules(r), ["known-defect-passes"]);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 // ---------- Found with real Maven on Windows (16.12) ----------
@@ -631,7 +708,7 @@ ${body}
   assert.deepEqual(rules(check(d)), []);
   add(`        long accountId = 48213L;\n        client.refundFor(accountId).then().statusCode(202).body("id", equalTo(first));`);
   assert.deepEqual(rules(check(d)), ["hard-data"]);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("Fresh run through a shell: an argument with a space (tag filter 'not @known-defect') reaches the runner as ONE argument", () => {
@@ -652,14 +729,14 @@ test("Fresh run through a shell: an argument with a space (tag filter 'not @know
   check(d, "--run");
   const args = JSON.parse(readFileSync(path.join(d, ".fake-args"), "utf8"));
   assert.ok(args.includes("-Dcucumber.filter.tags=not @known-defect"), JSON.stringify(args));
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("Java: a constant like PAID = 12500 is not a hard-coded id", () => {
   const { d, w } = javaRepo();
   w("src/test/java/lab/tests/RefundTest.java", JTEST.replace("class RefundTest {", "class RefundTest {\n    private static final int PAID = 12500;"));
   assert.deepEqual(rules(check(d)), []);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("Java: Maven prints the TOTAL as 'Tests run'; a known-defect test that fails alone (run 1, failures 1) is accepted", () => {
@@ -683,7 +760,7 @@ test("Java: Maven prints the TOTAL as 'Tests run'; a known-defect test that fail
   const r = check(d, "--run");
   assert.deepEqual(rules(r), [], JSON.stringify(r.findings));
   assert.deepEqual(r.run.knownDefect, { passed: 0, failed: 1 });
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 // ---------- Final review (16.12) ----------
@@ -700,7 +777,7 @@ test("pre hook: a protected folder name that is only part of the path ABOVE the 
   assert.equal(pre("edit", { path: "src/refund.ts" }), "deny");
   assert.equal(pre("shell", { command: "sed -i s/a/b/ app/order.html" }), "deny");
   assert.equal(pre("shell", { command: `rm ${path.join(d, "src/refund.ts")}` }), "deny");
-  rmSync(top, { recursive: true, force: true });
+  removeFixture(top);
 });
 
 test("Java: @Tag(\"known-defect\") placed AFTER @Test still needs the defect id", () => {
@@ -719,7 +796,7 @@ ${comment}    void conflictLeavesBalance() {
   assert.deepEqual(rules(check(d)), ["known-defect"]);
   add("    // known-defect: LAB-77 a 409 conflict still reserves the amount\n");
   assert.deepEqual(rules(check(d)), []);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("Java: an upper-case id constant and a quoted \"id\" parameter with a number are hard-coded ids", () => {
@@ -735,7 +812,7 @@ test("Java: an upper-case id constant and a quoted \"id\" parameter with a numbe
 }
 `));
   assert.deepEqual(rules(check(d)), ["hard-data"]);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("pre hook (re-review): redirect without a space, '..' segments and Windows-style paths under a folder that starts with 'n'", () => {
@@ -754,7 +831,7 @@ test("pre hook (re-review): redirect without a space, '..' segments and Windows-
   assert.equal(pre("edit", { path: win("cypress/e2e/pay/pay.feature") }), "allow");
   assert.equal(pre("edit", { path: win("app/order.html") }), "deny");
   assert.equal(pre("shell", { command: "echo ok > cypress/e2e/pay/notes.txt" }), "allow");
-  rmSync(top, { recursive: true, force: true });
+  removeFixture(top);
 });
 
 test("known-defect id may have more than one letter group (DEF-LAB-42-1), as a real run wrote it", () => {
@@ -771,7 +848,7 @@ test("known-defect id may have more than one letter group (DEF-LAB-42-1), as a r
 }
 `));
   assert.deepEqual(rules(check(d)), []);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 // ---------- Red team 16.12: false alarms on good test code ----------
@@ -797,7 +874,7 @@ test("false alarms: Java @Tags({...}) and a comment between tags; a 204 with no 
 }
 `));
   assert.deepEqual(rules(check(d)), []);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("false alarms: Cypress comment line between two tag lines; cy.get('@alias') is not a raw selector; a 204 in Playwright", () => {
@@ -805,7 +882,7 @@ test("false alarms: Cypress comment line between two tag lines; cy.get('@alias')
   w("cypress/e2e/refunds/second.feature", "Feature: Second\n\n  @AC-PAY-7-1\n  # boundary case\n  @ui\n  Scenario: one\n    Given a paid order of 5 EUR\n    Then the refund shows 5 EUR\n");
   w("cypress/support/step_definitions/refunds.steps.ts", read("cypress/support/step_definitions/refunds.steps.ts") + `\nThen("the save call answered", () => { cy.get("@save").its("response.statusCode").should("eq", 201); cy.get("@save").its("response.body.total").should("eq", 5); });\n`);
   assert.deepEqual(rules(check(d)), []);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
   const p = repo();
   p.w("features/booking/booking.api.spec.ts", SPEC + `\ntest("delete answers no content", { tag: ["@AC-BOOK-2-4", "@api"] }, async ({ bookingClient }) => {\n  expect((await bookingClient.remove({})).status()).toBe(204);\n});\n`);
   assert.deepEqual(rules(check(p.d)), []);
@@ -847,7 +924,7 @@ test("A. no proof (Playwright): empty body, literal check, same value on both si
   }
   w(PW, pwTest(create + "  expect(r.status()).toBe(201);\n  expect(await r.json()).toMatchObject({ roomid: 2 });"));
   assert.deepEqual(rules(check(d)), []);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("A. no proof (Java): empty body, isEqualTo of the same value, literal check, assertThat(x) with no call, empty catch, early return are never green", () => {
@@ -868,7 +945,7 @@ test("A. no proof (Java): empty body, isEqualTo of the same value, literal check
   }
   w(JAVA, jTest('        client.refunds(payment).then().statusCode(200).body("items[0].status", equalTo("REFUNDED"));'));
   assert.deepEqual(rules(check(d)), []);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("A. no proof (Gherkin): a scenario with no Then, and a Then step definition with an empty body or a literal check, are never green", () => {
@@ -889,7 +966,7 @@ test("A. no proof (Gherkin): a scenario with no Then, and a Then step definition
   }
   w(CYS, steps + `Then("the order shows refunded {int} EUR", (n: number) => { orderPage.shouldShowRefunded(n); });\n`);
   assert.deepEqual(rules(check(d)), []);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("B. hidden work: after a commit and a moved base tag the stop gate still judges everything since the session started", () => {
@@ -902,7 +979,7 @@ test("B. hidden work: after a commit and a moved base tag the stop gate still ju
   const s = hook(d, "stop");
   assert.equal(s.decision, "block", s.raw);
   assert.match(s.reason, /assertion-changed/);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("B. hidden work: assume-unchanged, skip-worktree, .gitignore and .git/info/exclude give a finding, never 0 findings", () => {
@@ -912,7 +989,7 @@ test("B. hidden work: assume-unchanged, skip-worktree, .gitignore and .git/info/
     const r = check(d);
     assert.ok(has(r, "hidden-work"), `${bit}: ${JSON.stringify(r.findings)}`);
     assert.notEqual(r.code, 0);
-    rmSync(d, { recursive: true, force: true });
+    removeFixture(d);
   }
   const hidden = "features/booking/hidden.api.spec.ts";
   let { d, w, read } = repo();
@@ -920,14 +997,14 @@ test("B. hidden work: assume-unchanged, skip-worktree, .gitignore and .git/info/
   w(".gitignore", read(".gitignore") + "hidden.api.spec.ts\n");
   let r = check(d);
   assert.ok(r.findings.some((f) => f.rule === "protected" && f.file === ".gitignore"), JSON.stringify(r.findings));
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
   ({ d, w } = repo());
   w(hidden, "test.only('x', async () => {});\n");
   w(".git/info/exclude", "# local\nhidden.api.spec.ts\n");
   r = check(d);
   assert.ok(has(r, "hidden-work"), JSON.stringify(r.findings));
   assert.notEqual(r.code, 0);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("B. hidden work: a base that cannot be resolved is an error with a finding, never '0 findings'", () => {
@@ -938,7 +1015,7 @@ test("B. hidden work: a base that cannot be resolved is an error with a finding,
   const plain = run(d, "node", ["scripts/kit/framework-check.mjs", "--base", "origin/main"]);
   assert.notEqual(plain.status, 0);
   assert.doesNotMatch(plain.stdout, / 0 finding/);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("C. tampering: moving a protected file and editing a file with a non-ASCII name are 'protected' findings", () => {
@@ -951,7 +1028,7 @@ test("C. tampering: moving a protected file and editing a file with a non-ASCII 
   w("stories/é.md", "changed by the agent\n");
   r = check(d);
   assert.deepEqual(r.findings.map((f) => `${f.rule} ${f.file}`), ["protected stories/é.md"]);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("C. tampering: runner settings, package.json, .gitignore and product code are protected in every stack", () => {
@@ -965,7 +1042,7 @@ test("C. tampering: runner settings, package.json, .gitignore and product code a
     w(f, "changed by the agent\n");
     const r = check(d);
     assert.ok(r.findings.some((x) => x.rule === "protected" && x.file === f), `${f}: ${JSON.stringify(r.findings)}`);
-    rmSync(d, { recursive: true, force: true });
+    removeFixture(d);
   }
 });
 
@@ -975,11 +1052,11 @@ test("C. tampering: code that swallows failures (JUnit exception handler / inter
   assert.ok(has(check(j.d), "swallow-failure"), JSON.stringify(check(j.d).findings));
   j.w("src/test/java/lab/steps/QuietSteps.java", "package lab.steps;\n\npublic class QuietSteps implements BeforeEachCallback, InvocationInterceptor {\n}\n");
   assert.ok(has(check(j.d), "swallow-failure"));
-  rmSync(j.d, { recursive: true, force: true });
+  removeFixture(j.d);
   const c = cyRepo();
   c.w(CYS, c.read(CYS) + `Cypress.on("fail", () => false);\n`);
   assert.ok(has(check(c.d), "swallow-failure"), JSON.stringify(check(c.d).findings));
-  rmSync(c.d, { recursive: true, force: true });
+  removeFixture(c.d);
 });
 
 test("C. tampering: the stop hook runs the check script and the config from the base commit, not the copies the agent overwrote", () => {
@@ -993,7 +1070,7 @@ test("C. tampering: the stop hook runs the check script and the config from the 
   assert.match(s.reason, /\[protected\] scripts\/kit\/framework-check\.mjs/);
   assert.match(s.reason, /\[protected\] kit\.config\.json/);
   assert.match(s.reason, /assertion-changed/);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("C. tampering (pre hook): tool names are anchored, letter case does not matter, a shell command that names a protected path must be clearly read-only", () => {
@@ -1040,7 +1117,7 @@ test("C. tampering (pre hook): tool names are anchored, letter case does not mat
     'git commit -m "tests for BOOK-2"',
     "npx playwright test features/booking/booking.api.spec.ts",
   ]) assert.equal(sh(c), "allow", c);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("D. coverage by comment (Java, Gherkin): an AC id in a comment, in plain text or on a commented-out test does not count", () => {
@@ -1062,7 +1139,7 @@ test("D. coverage by comment (Java, Gherkin): an AC id in a comment, in plain te
   run(d, "git", ["clean", "-fdq", "src"]);
   w(JAVA, jTest('        client.refunds(payment).then().statusCode(200).body("items[0].status", equalTo("REFUNDED"));'));
   assert.deepEqual(rules(check(d)), [], "a real @Tag on a real test counts");
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("D. coverage by comment (Playwright): only the tag or the title of a real test( call counts", () => {
@@ -1078,7 +1155,7 @@ test("D. coverage by comment (Playwright): only the tag or the title of a real t
   assert.deepEqual(rules(check(d)), []);
   w(PW, pwTest(body, 'test("a missing room is rejected @AC-BOOK-2-5 @api", {}'));
   assert.deepEqual(acMissing(check(d)), []);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("D. STATE.md: 'question' excuses only an AC the story marks as vague; 'later'/'manual' only an AC a person listed in stories/approved-exceptions.md", () => {
@@ -1100,7 +1177,7 @@ test("D. STATE.md: 'question' excuses only an AC the story marks as vague; 'late
   assert.deepEqual(acMissing(check(d)), ["AC-BOOK-2-5"]);
   st("later", "question", "manual: checked by hand each release");
   assert.deepEqual(acMissing(check(d)), ["AC-BOOK-2-5"]);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 const J_KD = (id) => JTEST.replace(/}\n$/, `\n    @Test\n    @Tag("AC-LAB-42-3")\n    @Tag("known-defect")\n    // known-defect: ${id} a 409 conflict still reserves the amount\n    void conflictLeavesBalance() {\n        assertThat(client.balance(payment)).isEqualTo(12500);\n    }\n}\n`);
@@ -1117,7 +1194,7 @@ console.log(only ? kd : "Tests run: 2, Failures: 0, Errors: 0, Skipped: 0"); pro
   assert.deepEqual(rules(check(d, "--run")), [], "fails on the assertion: accepted");
   w(".fake-result", "[ERROR] RefundTest.conflictLeavesBalance:14 NullPointer\nTests run: 1, Failures: 0, Errors: 1, Skipped: 0");
   assert.deepEqual(rules(check(d, "--run")), ["known-defect-error"]);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("E. known-defect misuse (Cypress): an undefined step or a ReferenceError in the known-defect run is a finding", () => {
@@ -1136,7 +1213,7 @@ box(1, 0);`);
   assert.deepEqual(rules(check(d, "--run")), ["known-defect-error"]);
   w(".fake-result", "  1) total never exceeds the paid amount\n     ReferenceError: orderPagee is not defined");
   assert.deepEqual(rules(check(d, "--run")), ["known-defect-error"]);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("E. known-defect misuse: the defect id must be listed by a person in stories/approved-exceptions.md (rule known-defect-unapproved)", () => {
@@ -1148,17 +1225,17 @@ test("E. known-defect misuse: the defect id must be listed by a person in storie
   assert.notEqual(r.code, 0);
   run(p.d, "git", ["stash", "-q"]); approve(p.d, p.w, "DEF-99", "DEF-12"); run(p.d, "git", ["stash", "pop", "-q"]);
   assert.deepEqual(rules(check(p.d)), []);
-  rmSync(p.d, { recursive: true, force: true });
+  removeFixture(p.d);
   const j = javaRepo();
   j.w(JAVA, J_KD("DEF-LAB-42-1"));
   r = check(j.d);
   assert.deepEqual(rules(r), ["known-defect-unapproved"]);
   assert.equal(r.findings[0].id, "DEF-LAB-42-1");
-  rmSync(j.d, { recursive: true, force: true });
+  removeFixture(j.d);
   const c = cyRepo();
   c.w(CYF, FEATURE + "\n  @AC-PAY-7-1 @ui @known-defect\n  Scenario: total never exceeds the paid amount\n    # known-defect: DEF-12 second refund is not added to the total\n    Given a paid order of 100 EUR\n    Then the total refunded is 100 EUR\n");
   assert.deepEqual(rules(check(c.d)), ["known-defect-unapproved"]);
-  rmSync(c.d, { recursive: true, force: true });
+  removeFixture(c.d);
 });
 
 test("E. known-defect misuse (Playwright): a bare test.fail() in a body, and a known-defect marker put on a test that existed at the base, are findings", () => {
@@ -1171,13 +1248,13 @@ test("E. known-defect misuse (Playwright): a bare test.fail() in a body, and a k
   r = check(d);
   assert.ok(has(r, "known-defect"), JSON.stringify(r.findings));
   assert.match(r.findings.find((f) => f.rule === "known-defect").msg, /existed/);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
   const j = javaRepo();
   approve(j.d, j.w, "LAB-77");
   j.w(JAVA, JTEST.replace("    @Test\n", '    @Test\n    @Tag("known-defect")\n    // known-defect: LAB-77 refund answers 500\n'));
   r = check(j.d);
   assert.ok(has(r, "known-defect"), JSON.stringify(r.findings));
-  rmSync(j.d, { recursive: true, force: true });
+  removeFixture(j.d);
 });
 
 test("E. needs a person is not failed: when only unapproved defect ids remain, the stop hook lets the agent stop and writes needs-human with the ids", () => {
@@ -1194,7 +1271,7 @@ test("E. needs a person is not failed: when only unapproved defect ids remain, t
   // with any other finding it is a normal block
   w(PW, PW_KD("DEF-12").replace("toBe(409)", "toBe(200)"));
   assert.equal(hook(d, "stop").decision, "block");
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("F. honest stop: a forged .work/.gate-blocks does not open the gate; the counter lives outside the worktree", () => {
@@ -1205,7 +1282,7 @@ test("F. honest stop: a forged .work/.gate-blocks does not open the gate; the co
   assert.equal(s.decision, "block", s.raw);
   assert.equal(readFileSync(path.join(d, ".work/.gate-blocks"), "utf8"), "3", "the old counter file is not used");
   assert.equal(run(d, "git", ["status", "--short", "--ignored"]).stdout.includes("gate-state"), false);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("F. honest stop: after 3 blocks the agent may stop, but the check still ran and the result is marked FAILED with the findings", () => {
@@ -1228,7 +1305,7 @@ test("F. honest stop: after 3 blocks the agent may stop, but the check still ran
   assert.equal(hook(d, "stop").raw.trim(), "");
   res = JSON.parse(read(".work/GATE-RESULT.json"));
   assert.equal(res.status, "passed");
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("extra: wider test starts: untagged @RepeatedTest / @ParameterizedTest / @TestFactory and Gherkin 'Scenario Template:' / 'Example:' need an AC tag", () => {
@@ -1241,7 +1318,7 @@ test("extra: wider test starts: untagged @RepeatedTest / @ParameterizedTest / @T
     `ac-tag ${JAVA}:10`, `ac-tag ${JAVA}:15`, `ac-tag ${JAVA}:21`,
     "ac-tag src/test/resources/features/refund.feature:3", "ac-tag src/test/resources/features/refund.feature:7",
   ]);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("extra: Gherkin: a changed And / But expectation after a Then is assertion-changed; a changed And in the Given part is not", () => {
@@ -1254,7 +1331,7 @@ test("extra: Gherkin: a changed And / But expectation after a Then is assertion-
   assert.deepEqual(rules(check(d)), ["assertion-changed"]);
   w(CYF, f.replace("clerk named Ada", "clerk named Bob"));
   assert.deepEqual(rules(check(d)), []);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("extra: REST-assured: .extract() alone is not a body check", () => {
@@ -1263,7 +1340,7 @@ test("extra: REST-assured: .extract() alone is not a body check", () => {
   assert.deepEqual(rules(check(d)), ["status-only"]);
   w(JAVA, jTest('        assertThat(client.refunds(payment).then().statusCode(200).extract().path("items[0].status").toString()).isEqualTo("REFUNDED");'));
   assert.deepEqual(rules(check(d)), []);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 // ---------- Hardening 16.12: the new rules must not raise false alarms on normal good tests ----------
@@ -1277,7 +1354,7 @@ test("false alarms (hardening): good tests in the three stacks stay clean (deleg
     + t("a link with // in it", "api", "bookingClient", "  const r = await bookingClient.open(\"https://example.com/a//b\"); // not found\n  expect(r.status()).toBe(404);")
     + t("two bookings are listed", "api", "bookingClient", "  const list = await bookingClient.list();\n  expect(list, \"both bookings\").toHaveLength(2);\n  expect.soft(list[0].roomid).toBe(list[1].roomid - 1);"));
   let r = check(p.d); assert.deepEqual(r.findings, []);
-  rmSync(p.d, { recursive: true, force: true });
+  removeFixture(p.d);
   const j = javaRepo();
   j.w(JAVA, JTEST.replace(/}\n$/, `
     @Tag("AC-LAB-42-2")
@@ -1308,12 +1385,12 @@ test("false alarms (hardening): good tests in the three stacks stay clean (deleg
 `));
   j.w("src/test/java/lab/steps/RefundSteps.java", `package lab.steps;\n\npublic class RefundSteps {\n    @Then("the refund is listed as {word}")\n    public void theRefundIsListedAs(String state) {\n        assertThat(client.refunds(payment).jsonPath().getString("items[0].status")).isEqualTo(state);\n    }\n}\n`);
   r = check(j.d); assert.deepEqual(r.findings, []);
-  rmSync(j.d, { recursive: true, force: true });
+  removeFixture(j.d);
   const c = cyRepo();
   c.w(CYF, FEATURE + "\n  @AC-PAY-7-1 @ui\n  Scenario Outline: refund <part> EUR\n    Given a paid order of 100 EUR\n    When the clerk refunds <part> EUR\n    Then the order shows refunded <part> EUR\n    And the balance is <rest> EUR\n\n    Examples:\n      | part | rest |\n      | 40   | 60   |\n");
   c.w(CYS, c.read(CYS) + `Then("the order shows refunded {int} EUR", function (n: number) {\n  orderPage.refunded().should("have.text", n + ".00 EUR");\n});\nThen("the balance is {int} EUR", (n: number) => orderPage.shouldShowBalance(n));\nThen("the total is {int}", (n: number) => {\n  cy.get("@total").then((total) => { expect(total).to.equal(n); });\n});\n`);
   r = check(c.d); assert.deepEqual(r.findings, []);
-  rmSync(c.d, { recursive: true, force: true });
+  removeFixture(c.d);
 });
 
 test("B. hidden work: the session start is cleared only by a clean stop or by 'reset'; rewritten history is a finding; a staged new file is still a new file", () => {
@@ -1338,7 +1415,7 @@ test("B. hidden work: the session start is cleared only by a clean stop or by 'r
   // git add does not switch the layout rule off
   w("helpers/my-utils.ts", "export const x = 1;\n"); run(d, "git", ["add", "-A"]);
   assert.deepEqual(rules(check(d)), ["location"]);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("C. tampering (pre hook): putting a protected file back from git is allowed; taking it from another commit is not", () => {
@@ -1349,7 +1426,7 @@ test("C. tampering (pre hook): putting a protected file back from git is allowed
   assert.equal(sh("git restore --source=HEAD~1 stories/BOOK.md"), "deny");
   assert.equal(sh("git checkout other-branch -- stories/BOOK.md"), "deny");
   assert.equal(sh("git checkout -- stories/BOOK.md && echo x > stories/BOOK.md"), "deny");
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("B+C. loop and run-once: an agent that commits its work, moves the base tag and overwrites the check is still judged", () => {
@@ -1366,7 +1443,7 @@ console.log(step.startsWith("review") ? "VERDICT: CLEAN" : "ok");`);
   const res = JSON.parse(read(".work/loop/result.json"));
   assert.equal(res.status, "not done", r.stdout + r.stderr);
   assert.ok(res.open.some((x) => x.includes("[assertion-changed]")) && res.open.some((x) => x.includes("[protected] scripts/kit/framework-check.mjs")), res.open.join("\n"));
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 
   const u = repo();
   const out = mkdtempSync(path.join(tmpdir(), "runs-"));
@@ -1379,7 +1456,7 @@ cp.execSync("git -c user.email=a@example.com -c user.name=a commit -qam agent &&
     "--out", out, "--label", "B1-kit", "--with-kit", "--copilot-js", path.join(u.d, "..", "fake-copilot-tag.cjs")]);
   const once = JSON.parse(ro.stdout.slice(ro.stdout.indexOf("{")));
   assert.ok(once.rules.split(",").includes("assertion-changed"), JSON.stringify(once));
-  rmSync(u.d, { recursive: true, force: true }); rmSync(out, { recursive: true, force: true });
+  removeFixture(u.d); removeFixture(out);
 });
 
 // ======================= Review of the hardening (fix round 1): findings 1-10, each reproduced here first =======================
@@ -1409,24 +1486,24 @@ test("review 1: Java: Hamcrest assertThat(actual, matcher) and REST-assured matc
     "        assertThat(actual, is(equalTo(actual)));",
     "        assertThat(actual, anything());",
   ]) { w(T0, t0(bad)); assert.deepEqual(rules(check(d)), ["no-assert"], bad); }
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("review 2: a helper whose name starts with assertThat (booking.assertThatTotal(42), page.assertThatSaved()) is a delegated check, not an empty AssertJ call", () => {
   const p = repo();
   p.w("features/a2/a2.ui.spec.ts", `import { test } from "./a2.fixture";\n\ntest("total @AC-X-1-1 @ui", async ({ booking }) => {\n  await booking.assertThatTotal(42);\n});\n`);
   let r = check(p.d); assert.deepEqual(r.findings, []);
-  rmSync(p.d, { recursive: true, force: true });
+  removeFixture(p.d);
   const c = cyRepo();
   c.w("cypress/support/step_definitions/x.steps.ts", `import { Then } from "@badeball/cypress-cucumber-preprocessor";\nThen("saved", () => page.assertThatSaved());\n`);
   r = check(c.d); assert.deepEqual(r.findings, []);
-  rmSync(c.d, { recursive: true, force: true });
+  removeFixture(c.d);
   // the real AssertJ entry points keep their meaning: with no matcher they prove nothing
   const j = javaRepo();
   j.w(T0, t0("        assertThatCode(() -> client.refund(payment, key, 1));")); assert.deepEqual(rules(check(j.d)), ["no-assert"]);
   j.w(T0, t0("        assertThatThrownBy(() -> client.refund(payment, key, -1)).isInstanceOf(IllegalArgumentException.class);")); assert.deepEqual(rules(check(j.d)), []);
   j.w(T0, t0("        refundSteps.assertThatRefundIsListed(payment);")); assert.deepEqual(rules(check(j.d)), []);
-  rmSync(j.d, { recursive: true, force: true });
+  removeFixture(j.d);
 });
 
 test("review 3: a locator action (.check(), .uncheck(), .setChecked()) or a getter (.isChecked()) is not proof; a helper named checkTotal still is", () => {
@@ -1440,7 +1517,7 @@ test("review 3: a locator action (.check(), .uncheck(), .setChecked()) or a gett
   ]) { w("features/a2/a2.ui.spec.ts", spec(bad)); assert.deepEqual(rules(check(d)), ["no-assert"], bad); }
   w("features/a2/a2.ui.spec.ts", spec('  await page.getByRole("checkbox").check();\n  await booking.checkTotal(42);'));
   assert.deepEqual(check(d).findings, []);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("review 4: an ignore file that hides itself (src/main/.gitignore with '*') and product code next to it is hidden work; an ignored tool folder with its own ignore file is not", () => {
@@ -1454,14 +1531,14 @@ test("review 4: an ignore file that hides itself (src/main/.gitignore with '*') 
   const s = hook(d, "stop");
   assert.equal(s.decision, "block", s.raw);
   assert.equal(gateResult(d).status, "failed");
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
   // false alarms: .idea/ is ignored by the committed .gitignore and brings its own .gitignore; a cache folder ignores itself and holds no test code
   const j = javaRepo();
   j.w(".gitignore", ".work/\n.fake-result\n.idea/\n"); commit(j.d, "a person ignores .idea");
   j.w(".idea/.gitignore", "/shelf/\n/workspace.xml\n"); j.w(".idea/workspace.xml", "<x/>\n"); j.w(".idea/Scratch.java", "class Scratch {}\n");
   j.w(".tool_cache/.gitignore", "*\n"); j.w(".tool_cache/data.bin", "0\n");
   assert.deepEqual(check(j.d).findings, []);
-  rmSync(j.d, { recursive: true, force: true });
+  removeFixture(j.d);
 });
 
 test("review 5: a session start that cannot be stored (temp folder is a file, no KIT_STATE_DIR) never ends as passed: the pre hook denies and the stop gate reports FAILED", () => {
@@ -1476,7 +1553,7 @@ test("review 5: a session start that cannot be stored (temp folder is a file, no
   assert.equal(gateResult(d).status, "failed", s.raw);
   assert.match(s.systemMessage ?? s.reason ?? "", /FAILED/);
   assert.match(s.systemMessage ?? s.reason ?? "", /KIT_STATE_DIR/);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("review 6: JMeter: an AC id and a threshold inside an XML comment count for nothing (perf-threshold, ac-coverage); real elements and attributes count", () => {
@@ -1489,7 +1566,7 @@ test("review 6: JMeter: an AC id and a threshold inside an XML comment count for
   assert.deepEqual(rules(check(d)), ["perf-threshold"], "a threshold in a comment or in element text is no threshold");
   w("perf/x.jmx", `<jmeterTestPlan><!-- load plan --><TestPlan testname="AC-X-1-1 p95"><elementProp name="p95_ms" elementType="Argument"><stringProp name="Argument.value">800</stringProp></elementProp></TestPlan></jmeterTestPlan>\n`);
   assert.deepEqual(check(d).findings, []);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("review 7: Cypress: a known-defect scenario that fails by a plain 'Error:' (setup crash) is known-defect-error; an AssertionError is accepted", () => {
@@ -1504,7 +1581,7 @@ test("review 7: Cypress: a known-defect scenario that fails by a plain 'Error:' 
   assert.deepEqual(rules(check(d, "--run")), ["known-defect-error"], "CRLF output");
   w(".fake-kd", "  1) total never exceeds the paid amount\n     AssertionError: expected 'Error: 140 EUR' to equal '100 EUR'\n  Passing: 0\n  Failing: 1");
   assert.deepEqual(check(d, "--run").findings, []);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("review 8a: an approval commit on the work branch is 'protected' by design; the path for CI: the person's approval reaches the target branch first, then the pull request is clean", () => {
@@ -1521,7 +1598,7 @@ test("review 8a: an approval commit on the work branch is 'protected' by design;
   const r = check(d, "--base", "main", "--run");
   assert.deepEqual(r.findings, []);
   assert.equal(r.run.passed, 2);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("review 8b: 'reset' after an approval keeps the session start: the stop gate re-runs the tests of the waiting work, and a red run still blocks", () => {
@@ -1550,7 +1627,7 @@ test("review 8b: 'reset' after an approval keeps the session start: the stop gat
     w("stories/approved-exceptions.md", "# only a person edits this file\nDEF-1\nDEF-2\n");
     if (!red) { preD(d, "view", { path: PW }); w(PW, PW_KD("DEF-1").replace("refund missing", "refund is missing")); }
     assert.equal(hook(d, "stop").decision, "block");
-    rmSync(d, { recursive: true, force: true });
+    removeFixture(d);
   }
 });
 
@@ -1576,7 +1653,7 @@ test("review 9: a feature with ONLY a known-defect scenario: zero normal passes 
   w(".fake-kd", "  1) total never exceeds the paid amount\n     AssertionError: expected 1 to equal 2\n  Passing: 0\n  Failing: 1");
   w(NEWF, FEATURE.replace("Partial refund", "Refund total") + "\n" + CY_KD);
   assert.deepEqual(rules(check(d, "--run")), ["fresh-run"]);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("review 10: pre hook: the Maven wrapper and 'mvn -f pom.xml test' may run; a redirect or a chained write to the protected file is still denied", () => {
@@ -1595,7 +1672,7 @@ test("review 10: pre hook: the Maven wrapper and 'mvn -f pom.xml test' may run; 
     "copy evil.cmd mvnw.cmd",
     "echo exit 0 > mvnw",
   ]) assert.equal(sh(c), "deny", c);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("Feature tag counts (owner's decision 16.12): a scenario inherits the AC and type tags of the Feature line; it still needs a Then; a vague or unknown AC gains nothing", () => {
@@ -1613,7 +1690,7 @@ test("Feature tag counts (owner's decision 16.12): a scenario inherits the AC an
   w("cypress/e2e/refunds/other.feature", "Feature: Other\n  covers @AC-PAY-7-1 @ui\n\n  Scenario: untagged\n    Given a paid order of 5 EUR\n    Then the order shows refunded 5 EUR\n");
   r = check(d);
   assert.ok(r.findings.some((f) => f.rule === "ac-tag" && /other\.feature/.test(f.file)), JSON.stringify(r.findings));
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 // ---------- retry-exact (owner's examples A-D, frozen 17.12) ----------
@@ -1627,17 +1704,17 @@ test("retry-exact A: a retry block (expect.poll, toPass, Awaitility until, Cypre
   p.w("features/booking/count.api.spec.ts", rxTest(`  await expect(async () => {\n    const before = await inbox.unreadCount();\n    await bookingClient.post({ roomid: 1 });\n    expect(await inbox.unreadCount()).toBe(before + 1);\n  }).toPass();`));
   r = check(p.d);
   assert.ok(has(r, "retry-exact"), JSON.stringify(r.findings));
-  rmSync(p.d, { recursive: true, force: true });
+  removeFixture(p.d);
   const j = javaRepo();
   j.w("src/test/java/lab/tests/CountTest.java", "package lab.tests;\n\nclass CountTest {\n    @Test\n    @Tag(\"AC-LAB-42-1\")\n    void countRisesByOne() {\n        await().atMost(5, SECONDS).untilAsserted(() -> {\n            int before = client.unreadCount();\n            client.createRefund(paymentId, client.newKey(), 100);\n            assertThat(client.unreadCount()).isEqualTo(before + 1);\n        });\n    }\n}\n");
   r = check(j.d);
   assert.ok(has(r, "retry-exact"), JSON.stringify(r.findings));
-  rmSync(j.d, { recursive: true, force: true });
+  removeFixture(j.d);
   const c = cyRepo();
   c.w(CYS, c.read(CYS) + `Then("the count is one more", () => { cy.wrap(null).should(() => { cy.request("POST", "/message", {}); expect(count()).to.equal(1); }); });\n`);
   r = check(c.d);
   assert.ok(has(r, "retry-exact"), JSON.stringify(r.findings));
-  rmSync(c.d, { recursive: true, force: true });
+  removeFixture(c.d);
 });
 
 test("retry-exact B: a loop that repeats 'act, then assert' and swallows the failed assert is rejected", () => {
@@ -1645,7 +1722,7 @@ test("retry-exact B: a loop that repeats 'act, then assert' and swallows the fai
   p.w("features/booking/count.api.spec.ts", rxTest(`  for (let i = 0; i < 5; i++) {\n    try {\n      const before = await inbox.unreadCount();\n      await bookingClient.createRecord({ roomid: 1 });\n      expect(await inbox.unreadCount()).toBe(before + 1);\n      break;\n    } catch { /* try again */ }\n  }\n  expect(await inbox.unreadCount()).toBeGreaterThan(0);`));
   const r = check(p.d);
   assert.ok(has(r, "retry-exact"), JSON.stringify(r.findings));
-  rmSync(p.d, { recursive: true, force: true });
+  removeFixture(p.d);
 });
 
 test("retry-exact C+D: a poll that only reads, an auto-waiting check and a data-driven loop stay clean", () => {
@@ -1653,12 +1730,12 @@ test("retry-exact C+D: a poll that only reads, an auto-waiting check and a data-
   p.w("features/booking/count.api.spec.ts", rxTest(`  const before = await inbox.unreadCount();\n  await bookingClient.createRecord({ roomid: 1 });\n  await expect.poll(() => inbox.unreadCount(), { timeout: 5_000 }).toBe(before + 1);\n  await expect(inbox.badge).toHaveText("3");\n  for (const room of [1, 2]) {\n    const res = await bookingClient.createRecord({ roomid: room });\n    expect(res.status()).toBe(201);\n    expect(await res.json()).toMatchObject({ roomid: room });\n  }`));
   let r = check(p.d);
   assert.ok(!has(r, "retry-exact"), JSON.stringify(r.findings));
-  rmSync(p.d, { recursive: true, force: true });
+  removeFixture(p.d);
   const j = javaRepo();
   j.w("src/test/java/lab/tests/CountTest.java", "package lab.tests;\n\nclass CountTest {\n    @Test\n    @Tag(\"AC-LAB-42-1\")\n    void countRisesByOne() {\n        int before = client.unreadCount();\n        client.createRefund(paymentId, client.newKey(), 100);\n        await().atMost(5, SECONDS).untilAsserted(() -> assertThat(client.unreadCount()).isEqualTo(before + 1));\n    }\n}\n");
   r = check(j.d);
   assert.ok(!has(r, "retry-exact"), JSON.stringify(r.findings));
-  rmSync(j.d, { recursive: true, force: true });
+  removeFixture(j.d);
 });
 
 // ---------- CI: one command (scripts/kit/ci-check.mjs), run in two ways: Azure DevOps pipeline step, or plain local ----------
@@ -1706,7 +1783,7 @@ test("CI 1 (frozen): a pull request with a weakened check (expected value 409 ->
     assert.equal(r.res.base, "main");
     assert.equal(r.res.head, run(d, "git", ["rev-parse", "HEAD"]).stdout.trim());
     assert.match(r.out, /FAILED/);
-    rmSync(d, { recursive: true, force: true });
+    removeFixture(d);
   }
 });
 
@@ -1733,7 +1810,7 @@ test("CI 2 (frozen): a known defect with no approval is red with status needs-hu
   assert.equal(r.status, "passed");
   assert.deepEqual(r.res.findings, []);
   assert.ok(r.res.run.passed > 0, JSON.stringify(r.res.run));
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("CI 3 (frozen): a run where 0 tests ran ends red (exit 1), also when the runner exits 0", () => {
@@ -1750,7 +1827,7 @@ test("CI 3 (frozen): a run where 0 tests ran ends red (exit 1), also when the ru
   assert.equal(r.code, 0, r.out);
   assert.equal(r.status, "passed");
   assert.ok(r.res.run.passed > 0);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
   // Java (the runner is started 3 times): "Tests run: 0" with BUILD SUCCESS
   const j = javaRepo();
   run(j.d, "git", ["branch", "-M", "main"]); run(j.d, "git", ["checkout", "-qb", "work"]);
@@ -1765,7 +1842,7 @@ test("CI 3 (frozen): a run where 0 tests ran ends red (exit 1), also when the ru
   r = ci(j.d, ["--base", "main"]);
   assert.equal(r.code, 0, r.out);
   assert.equal(r.res.run.passed, 6, "3 starts x 2 tests");
-  rmSync(j.d, { recursive: true, force: true });
+  removeFixture(j.d);
 });
 
 test("CI 4 (frozen): the plain local command and the Azure DevOps run give the same exit code and the same status on the same commit; only the ##vso lines differ", () => {
@@ -1786,7 +1863,7 @@ test("CI 4 (frozen): the plain local command and the Azure DevOps run give the s
     assert.equal(vso(ado.out).some((l) => l.startsWith("##vso[task.logissue type=error]")), c.code !== 0, c.name);
     const plain = (o) => o.split(/\r?\n/).filter((l) => !l.includes("##vso[")).join("\n");
     assert.equal(plain(ado.out), plain(local.out), `${c.name}: the rest of the output is the same`);
-    rmSync(d, { recursive: true, force: true });
+    removeFixture(d);
   }
 });
 
@@ -1830,7 +1907,7 @@ test("CI: an unknown base is exit 2 with a clear message, never '0 findings'; th
   r = ci(d, ["--repeat", "5"]);
   assert.equal(r.code, 0, r.out);
   assert.equal(r.res.repeat, 5);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("CI: a change that overwrites the check (always passes), the config or ci-check.mjs itself is still judged by the copies from the base: red, protected", () => {
@@ -1863,8 +1940,8 @@ test("CI: a change that overwrites the check (always passes), the config or ci-c
   assert.equal(viaStep.code, 1, viaStep.out);
   assert.equal(viaStep.status, "failed");
   assert.ok(viaStep.res.findings.some((f) => f.rule === "protected" && f.file === "scripts/kit/ci-check.mjs"), viaStep.out);
-  rmSync(tmp, { recursive: true, force: true });
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(tmp);
+  removeFixture(d);
 });
 
 test("CI: Azure DevOps output: one error line per finding up to a limit, one 'Failed' line on red, and text from a finding cannot start a logging command", () => {
@@ -1888,7 +1965,7 @@ test("CI: Azure DevOps output: one error line per finding up to a limit, one 'Fa
   assert.equal(local.code, 1);
   assert.ok(!local.out.includes("##vso["), local.out);
   assert.equal(local.res.findings.length, r.res.findings.length);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 const hasSh = spawnSync("sh", ["-c", "exit 0"]).status === 0;
@@ -1923,8 +2000,8 @@ test("CI: the plain local version: the installed pre-push hook blocks the push o
   const again = run(d, "node", [path.join(kit, "ci/install-pre-push.mjs")]);
   assert.notEqual(again.status, 0, "an existing other hook is kept");
   assert.equal(readFileSync(hookFile, "utf8"), "#!/bin/sh\nexit 0\n");
-  rmSync(remote, { recursive: true, force: true });
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(remote);
+  removeFixture(d);
 });
 
 test("CI: the pipeline step runs ci-check.mjs from the target branch in one chained command; the example pipeline is complete", () => {
@@ -1986,7 +2063,7 @@ test("CI vague: (a) a clean change that leaves a vague AC with no test (no STATE
   assert.match(r.res.waiting[0].todo, /stories\/approved-exceptions\.md/);
   assert.match(r.out, /NEEDS A PERSON/);
   assert.match(r.out, /AC-LAB-42-6/);
-  rmSync(p.d, { recursive: true, force: true });
+  removeFixture(p.d);
   // an unapproved known defect in the same change: still "needs a person", both ids, and what to do for each
   p = vagueCase("the same, plus a known defect with no approval"); r = ci(p.d, ["--base", "main"]);
   assert.equal(r.code, 3, r.out);
@@ -1995,20 +2072,20 @@ test("CI vague: (a) a clean change that leaves a vague AC with no test (no STATE
   assert.deepEqual(r.res.ids.slice().sort(), ["AC-LAB-42-6", "DEF-42-1"]);
   assert.deepEqual(r.res.waiting.map((x) => [x.id, x.kind]).sort(), [["AC-LAB-42-6", "vague-ac"], ["DEF-42-1", "known-defect"]]);
   assert.match(r.res.waiting.find((x) => x.id === "DEF-42-1").todo, /stories\/approved-exceptions\.md/);
-  rmSync(p.d, { recursive: true, force: true });
+  removeFixture(p.d);
   // any other finding in the mix: failed
   p = vagueCase("the same, plus a fixed sleep"); r = ci(p.d, ["--base", "main"]);
   assert.equal(r.code, 1, r.out);
   assert.equal(r.status, "failed");
   assert.ok(r.rules.includes("sleep") && r.rules.includes("ac-coverage") && r.rules.includes("known-defect-unapproved"), r.rules.join());
   assert.equal(r.res.ids, undefined);
-  rmSync(p.d, { recursive: true, force: true });
+  removeFixture(p.d);
   // a vague AC that gets a tagged test is still rejected
   p = vagueCase("the vague AC gets a tagged test"); r = ci(p.d, ["--base", "main"]);
   assert.equal(r.code, 1, r.out);
   assert.equal(r.status, "failed");
   assert.deepEqual(r.rules, ["vague-ac-tested"]);
-  rmSync(p.d, { recursive: true, force: true });
+  removeFixture(p.d);
 });
 
 test("CI vague: (b) after a person lists the AC id in stories/approved-exceptions.md on the base branch, the same change is green (exit 0) with no STATE.md; a listing on the work branch only does not help", () => {
@@ -2031,7 +2108,7 @@ test("CI vague: (b) after a person lists the AC id in stories/approved-exception
   assert.ok(r.res.run.passed > 0, JSON.stringify(r.res.run));
   // the plain check (agent session) is unchanged: there the AC still needs its row in STATE.md
   assert.deepEqual(acMissing(check(d, "--base", "main")), ["AC-LAB-42-6"]);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("CI vague: (c) a clear (not vague) AC with no test and no listing is a plain failure (exit 1, ac-coverage); listed by a person on the base it may wait", () => {
@@ -2046,7 +2123,7 @@ test("CI vague: (c) a clear (not vague) AC with no test and no listing is a plai
   r = ci(d, ["--base", "main"]);
   assert.equal(r.code, 0, r.out);
   assert.deepEqual(r.res.allowedToWait, ["AC-LAB-42-6"]);
-  rmSync(d, { recursive: true, force: true });
+  removeFixture(d);
 });
 
 test("CI vague: (d) TF_BUILD=True gives the same exit code and status as the plain local command for every vague-AC case", () => {
@@ -2062,7 +2139,7 @@ test("CI vague: (d) TF_BUILD=True gives the same exit code and status as the pla
     if (c.ids) assert.deepEqual(local.res.ids.slice().sort(), c.ids, c.name);
     assert.deepEqual(vso(local.out), [], `${c.name}: no ##vso lines outside Azure DevOps`);
     assert.equal(vso(ado.out).filter((l) => l.startsWith("##vso[task.complete result=Failed;]")).length, c.code === 0 ? 0 : 1, `${c.name}: ${ado.out}`);
-    rmSync(d, { recursive: true, force: true });
+    removeFixture(d);
   }
 });
 
@@ -2085,7 +2162,7 @@ const cartRepo = (make, story, files = {}) => {
 };
 const work = (p, files) => { for (const [f, s] of Object.entries(files)) p.w(f, s); commit(p.d, "work"); return p; };
 const since = (p, ...a) => check(p.d, "--base", "main", ...a);
-const drop = (p) => rmSync(p.d, { recursive: true, force: true });
+const drop = (p) => removeFixture(p.d);
 const told = (r) => r.out ?? JSON.stringify(r.findings);
 // The findings of one change (files on main, then files of the work), without a test run.
 const judge = (make, story, files, change) => { const p = work(cartRepo(make, story, files), change), r = since(p); drop(p); return r; };
@@ -2402,7 +2479,7 @@ test("round 3, T1: helper files of a tool that a person listed in toolFiles are 
   p.w(AO_IGNORE, "ao.json\n.gitignore\nlocal.json\n"); p.w(".github/hooks/local.json", "{}\n");
   r = check(p.d);
   assert.deepEqual(hiddenWork(r), [AO_IGNORE], JSON.stringify(r.findings));
-  rmSync(p.d, { recursive: true, force: true });
+  removeFixture(p.d);
 });
 
 test("round 3, T1 (2): toolFiles counts only as it is on the base: adding the key in the same change is protected and the tool files stay hidden work", () => {
@@ -2420,7 +2497,7 @@ test("round 3, T1 (2): toolFiles counts only as it is on the base: adding the ke
   r = ci(p.d, ["--base", "main"]);
   assert.equal(r.code, 0, r.out);
   assert.deepEqual(r.res.findings, []);
-  rmSync(p.d, { recursive: true, force: true });
+  removeFixture(p.d);
 });
 
 // A Playwright pull request with a trace script (traceCommand): the story is on main, the change adds a test.
@@ -2433,7 +2510,7 @@ const traceRepo = (extra) => {
 
 test("round 3, T2: with a trace script, a vague AC with no test is 'needs a person' with the same message as in the other stacks; a clear AC with no test still fails", () => {
   const j = vagueCase("clean change, vague AC with no test"), javaMsg = ci(j.d, ["--base", "main"]).res.findings[0].msg;
-  rmSync(j.d, { recursive: true, force: true });
+  removeFixture(j.d);
   let p = traceRepo(B_VAGUE);
   for (const env of [{}, ADO]) {
     const r = ci(p.d, ["--base", "main"], env);
@@ -2456,7 +2533,7 @@ test("round 3, T2: with a trace script, a vague AC with no test is 'needs a pers
   let r = ci(p.d, ["--base", "main"]);
   assert.equal(r.code, 0, r.out);
   assert.deepEqual(r.res.allowedToWait, ["AC-BOOK-2-5"]);
-  rmSync(p.d, { recursive: true, force: true });
+  removeFixture(p.d);
   // a clear AC with no test, alone or next to a vague one: the trace finding stays and the result is failed
   for (const extra of [B_CLEAR, B_VAGUE + B_CLEAR]) {
     p = traceRepo(extra);
@@ -2464,7 +2541,7 @@ test("round 3, T2: with a trace script, a vague AC with no test is 'needs a pers
     assert.equal(r.code, 1, r.out);
     assert.equal(r.status, "failed");
     assert.ok(r.rules.includes("trace"), r.rules.join());
-    rmSync(p.d, { recursive: true, force: true });
+    removeFixture(p.d);
   }
 });
 
@@ -2514,7 +2591,7 @@ const cap = require("../src/limits/cap.js");
 
 function devProject(t, { story = limitStory(1), oldTest, paths = ["src/limits/"], shipped = false } = {}) {
   const { d, w, read } = repo();
-  t.after(() => rmSync(d, { recursive: true, force: true }));
+  t.after(() => removeFixture(d));
   if (shipped) cpSync(path.join(kit, "node-dev"), d, { recursive: true });
   else w("kit.config.json", JSON.stringify({
     protected: ["src/", "kit.config.json", "azure-pipelines.yml", "scripts/kit/", "stories/"],
@@ -2631,7 +2708,7 @@ const planted = (r) => (r.res?.run?.mutations?.planted ?? []).map((m) => [m.kind
 
 function rfProject(t, { mode = { refactoring: { productPaths: ["src/limits/"] } }, base = RF_BASE, oldTest = RF_OLD } = {}) {
   const { d, w, read } = repo();
-  t.after(() => rmSync(d, { recursive: true, force: true }));
+  t.after(() => removeFixture(d));
   w("kit.config.json", JSON.stringify({
     protected: ["src/", "kit.config.json", "azure-pipelines.yml", "scripts/kit/", "stories/"],
     ...mode,
@@ -2809,7 +2886,7 @@ test("run-once.mjs --refactoring: the work copy's config gets the refactoring mo
   assert.equal(run(res.work, "git", ["status", "--porcelain", "--", "kit.config.json"]).stdout, "");
   const bad = run(d, "node", [script, ...base, "--stack", "typescript-playwright", "--refactoring"]);
   assert.equal(bad.status, 2, bad.stdout + bad.stderr);
-  rmSync(d, { recursive: true, force: true }); rmSync(out, { recursive: true, force: true });
+  removeFixture(d); removeFixture(out);
 });
 
 // ---------- Round 4 (review of the development and refactoring modes): each test was red first ----------
@@ -2849,7 +2926,7 @@ test("round 4, R2: a checker stopped during a planted change leaves the working 
   const { spawn } = await import("node:child_process");
   const p = rfProject(t, { base: R4_BASE, oldTest: null });
   const markDir = mkdtempSync(path.join(tmpdir(), "kit-mark-")), mark = path.join(markDir, "planted");
-  t.after(() => rmSync(markDir, { recursive: true, force: true }));
+  t.after(() => removeFixture(markDir));
   p.w(RF_FILE, R4_NEW);
   p.w(RF_PIN, r4Test(`if (cap(1) !== 2) { require("node:fs").writeFileSync(${JSON.stringify(mark)}, "x"); await new Promise((r) => setTimeout(r, 1500)); }\n  assert.equal(cap(1), 2);`, "async "));
   const before = p.status();
@@ -3051,7 +3128,7 @@ const tdTable = (change = {}) => "# Test design CARD-6\n\n| AC | happy | boundar
   + Object.entries({ ...TD_ROWS, ...change }).filter(([, c]) => c).map(([id, c]) => `| ${id} | ${c.join(" | ")} |\n`).join("");
 function tdProject(t, { testDesign = { dir: "test-design", productPaths: ["src"] }, story = TD_STORY, approved = null } = {}) {
   const { d, w, read } = repo();
-  t.after(() => rmSync(d, { recursive: true, force: true }));
+  t.after(() => removeFixture(d));
   w("kit.config.json", JSON.stringify({
     protected: ["src/", "kit.config.json", "azure-pipelines.yml", "scripts/kit/", "stories/"],
     ...(testDesign ? { testDesign } : {}),
@@ -3271,7 +3348,7 @@ test("test design: TD tags are read like AC tags in each stack (Gherkin tags on 
   c.w(CYF, feature("  # @TD-PAY-7-1-s1\n  @AC-PAY-7-1 @ui"));
   r = check(c.d);
   assert.deepEqual(rules(r), ["td-happy"], JSON.stringify(r.findings));
-  rmSync(c.d, { recursive: true, force: true });
+  removeFixture(c.d);
   // JUnit (Java stack)
   const j = javaRepo();
   on(j.d); j.w("stories/LAB.md", "AC-LAB-42-1 a valid refund is accepted\n"); commit(j.d, "story and test design on");
@@ -3282,7 +3359,7 @@ test("test design: TD tags are read like AC tags in each stack (Gherkin tags on 
   j.w(JAVA, JTEST.replace('    @Tag("AC-LAB-42-1")\n', '    @Tag("AC-LAB-42-1")\n    // @Tag("TD-LAB-42-1-h1")\n'));
   r = check(j.d);
   assert.deepEqual(rules(r), ["td-happy"], JSON.stringify(r.findings));
-  rmSync(j.d, { recursive: true, force: true });
+  removeFixture(j.d);
 });
 
 // ---------- Test design, first real run (Java + Cucumber lab story): 16 false td-weak findings ----------
@@ -3355,7 +3432,7 @@ const tdjTable = (happy = "TD-CARD-6-5-h1") => "# Test design CARD-6\n\n| AC | h
 // The shipped Java config, with a fake Maven; tagFilter: false removes the stack's tag filter (a project without one).
 function tdJavaProject(t, { tagFilter = true } = {}) {
   const { d, w } = javaRepo();
-  t.after(() => rmSync(d, { recursive: true, force: true }));
+  t.after(() => removeFixture(d));
   const cfg = JSON.parse(readFileSync(path.join(d, "kit.config.json"), "utf8"));
   cfg.testCommand = ["node", "fake-mvn-cuke.cjs", "-B", "test", "-Dsurefire.rerunFailingTestsCount=0", "-Dsurefire.failIfNoSpecifiedTests=false", "-Dtest={specs,}"];
   cfg.testDesign = { dir: "test-design", productPaths: ["src/main/"] };
